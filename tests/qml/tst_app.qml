@@ -1064,6 +1064,33 @@ TestCase {
         compare(state.totalItems, 6)
         compare(state.focused, "grid")
     }
+    function test_wheel_scrolls_at_triple_speed() {
+        app.show()
+        app.receive(stage.fixture("state_initial"))
+        app.receive({event: "scan_start", generation: app.generation, folder: "/p", display_dir: "/p", subfolders: true})
+        const items = []
+        for (let i = 0; i < 40; i++)
+            items.push({path: "/p/" + i + ".jpg", display_name: "w" + i + ".jpg", rel_path: "w" + i + ".jpg",
+                width: 1920, height: 1080, size_bytes: 1000, mtime_ns: i, aspect: 1.7778, orientation: "landscape",
+                corrupt: false, thumb_url: ""})
+        app.receive({event: "scan_chunk", generation: app.generation, items: items})
+        app.receive({event: "scan_done", generation: app.generation, total: items.length})
+        const grid = find("grid"), view = find("gridView")
+        view.forceLayout()
+        verify(view.contentHeight > view.height + 500)
+        const startY = view.contentY
+        mouseWheel(view, view.width / 2, view.height / 2, 0, -120)
+        wait(50)
+        compare(view.contentY - startY, 216)
+        mouseWheel(view, view.width / 2, view.height / 2, 0, 120)
+        wait(50)
+        compare(view.contentY, startY)
+        // Wheel events during Peek stay swallowed and do not scroll the grid.
+        app.enterPeek()
+        mouseWheel(view, view.width / 2, view.height / 2, 0, -120)
+        wait(50)
+        compare(view.contentY, startY)
+    }
     function test_trace() {
         stage.open()
         compare(stage.traces, [])

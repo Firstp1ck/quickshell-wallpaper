@@ -19,6 +19,8 @@ Item {
     readonly property int tileWidth: Math.max(1, Math.floor((room - (columns - 1) * theme.gap) / columns))
     readonly property int tileHeight: Math.round((tileWidth - 8) * 9 / 16) + 4 + caption
     readonly property bool atTop: view.contentY <= view.originY
+    readonly property real baseWheelStep: 72 // Qt Quick Flickable's default vertical step per 120-unit wheel notch
+    readonly property real wheelSpeed: 3
 
     signal selected(int index)
     signal applyRequested(int index)
@@ -104,6 +106,26 @@ Item {
         onContentYChanged: root.viewMoved()
         onHeightChanged: root.viewMoved()
         onCellHeightChanged: root.viewMoved()
+        function scrollBy(delta) {
+            if (!delta) return
+            cancelFlick()
+            const maxY = originY + Math.max(0, contentHeight - height)
+            contentY = Math.max(originY, Math.min(maxY, contentY + delta))
+        }
+        WheelHandler {
+            target: null
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            onWheel: event => {
+                if (!event.pixelDelta.y && !event.angleDelta.y) {
+                    event.accepted = false
+                    return
+                }
+                const step = event.pixelDelta.y
+                    ? event.pixelDelta.y * root.wheelSpeed
+                    : (event.angleDelta.y / 120) * root.baseWheelStep * root.wheelSpeed
+                view.scrollBy(-step)
+            }
+        }
         ScrollBar.vertical: ScrollBar {
             id: bar
             policy: ScrollBar.AsNeeded
