@@ -205,16 +205,16 @@ Replace Waypaper on Hyprland `0.57.2` with a fast, keyboard-first Quickshell (`0
 
 ### Status ledger
 
-- **Current stage:** Stage 5 (Slice 3 implementation — Claude Opus)
+- **Current stage:** Stage 7 (Live GUI exploratory review in dedicated VM — `review-extended`)
 - **Completed stages:**
   - Stage 1: Intake (read-only inspection + 1-round user intake) — `DONE`
   - Stage 2: Plan and resume file — `DONE`
   - Stage 3: Design brief (`desktop-visual-design` + `frontend-design`) — `DONE`
   - Stage 4: Plan gate (Plan Council Rounds 1–2 + user approval of `scope r3`) — `DONE`
+  - Stage 5: Sliced implementation (Slices 1–3) — `DONE`
+  - Stage 6: Independent slice reviews (Slices 1–3, 2 rounds each) — `DONE`
 - **Pending stages:**
-  - Stage 5: Sliced implementation — `IN PROGRESS`
-  - Stage 6: Independent slice review — `PENDING`
-  - Stage 7: Live GUI review (`review-extended`, no integrated council per `plan only`) — `PENDING`
+  - Stage 7: Live GUI review (`review-extended` in dedicated VM; no integrated council per `plan only`) — `IN PROGRESS`
   - Stage 8: Performance tuning (`performance-boost`) — `PENDING`
   - Stage 9: Documentation (`project-readme`) — `PENDING`
   - Stage 10: Final report — `PENDING`
@@ -225,7 +225,7 @@ Replace Waypaper on Hyprland `0.57.2` with a fast, keyboard-first Quickshell (`0
 | --- | --- | --- | --- | --- | --- | --- |
 | Slice 1 | `docs/protocol.md`, `tests/fixtures/protocol/`, `tests/fakes/hyprctl`, `backend/` (`hyprpaper.py`, `image_header.py`, `raster.py`, `scanner.py`, `thumbs.py`, `prefs.py`, `theme.py`, `helper.py`, `cli.py`) + `tests/python/` | Claude Opus | GPT Sol | 2 | `t3-build pytest -q tests/python` (215 passed across R1+R2 fixes) | `DONE` |
 | Slice 2 | `quickshell/wallpaper/` (`Theme.qml`, shared controls, `App.qml`, grid/inspector/bars/Peek/Undo, `size.js`, `grid.js`) + `tests/qml/` | Claude Opus | GPT Sol | 2 | `qmllint -W 0` clean, 0 color literals, `qmltestrunner` 140 passed | `DONE` |
-| Slice 3 | `quickshell/wallpaper/shell.qml`, `bin/quickshell-wallpaper`, `hypr/wallpaper.lua` + CLI/IPC integration tests | Claude Opus | Gemini Neon | 0 | `/usr/lib/qt6/bin/qmllint -I /usr/lib/qt6/qml -W 0`, `shellcheck`, CLI/IPC tests against fake `hyprctl` | `IN PROGRESS` |
+| Slice 3 | `quickshell/wallpaper/shell.qml`, `bin/quickshell-wallpaper`, `hypr/wallpaper.lua` + CLI/IPC integration tests | Claude Opus | Gemini Neon | 2 | `qmllint -W 0` clean, 0 color literals, `shellcheck` clean, 40 integration tests passed | `DONE` |
 
 #### Open findings
 

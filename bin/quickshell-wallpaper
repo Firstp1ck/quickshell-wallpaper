@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# Controls the one running wallpaper picker; the key binding calls `toggle <monitor>`.
+set -euo pipefail
+
+self=$(readlink -f -- "${BASH_SOURCE[0]}")
+root=$(dirname -- "$(dirname -- "$self")")
+# Quickshell finds an instance by the canonical path of its configuration. Every call names it, so none
+# reaches another Quickshell application, and a selection inherited from one must not get in the way.
+config=$root/quickshell/wallpaper/shell.qml
+unset QS_CONFIG_PATH QS_CONFIG_NAME QS_MANIFEST
+qs=${QS_BIN:-qs}
+
+START_SECONDS=5
+CALL_SECONDS=5
+HELPER_SECONDS=10  # Python can take long to load after a computer was switched on.
+END_SECONDS=4
+KILL_GRACE=0.5
+
+usage() {
+    cat <<'EOT'
+Usage: quickshell-wallpaper <command>
+
+  toggle [monitor]  Open the picker on this monitor, or close it.
+  open [monitor]    Open the picker, or move it to this monitor.
+  close             Close the picker; it keeps running in the background.
+  refresh           Let an open picker read the folder and the monitors again.
+  start             Start the picker in the background without opening it.
+  stop              End the picker and its helper.
+  status            Print "running" or "stopped"; exit status 0 or 1.
+  random [monitor]  Apply a random wallpaper, to all monitors by default.
+  apply <monitor|all> <path> [cover|contain|tile]
+                    Apply this wallpaper.
+
+toggle and open start the picker when it does not run. Without a monitor the compositor chooses one.
+random and apply also work while it does not run.
+EOT
+}
+
+misuse() {
+    printf 'quickshell-wallpaper: %s\n\n' "$1" >&2
+    usage >&2
+    exit 2
+}
+
+fail() {
+    printf 'quickshell-wallpaper: %s\n' "$1" >&2
+    exit 1
+}
+
+# Call a function of the running instance. Fails when none answers.
+# Without the `--`, qs takes a monitor name that begins with a dash for an option of its own.
+# qs reports an instance that is still loading ("Target not found.") with status 0, so the output decides.
+call() {
+    local answer status=0
+    # A qs that hangs must not keep the start lock.
+    answer=$(timeout -k "$KILL_GRACE" "$CALL_SECONDS" "$qs" ipc -p "$config" call -- wallpaper "$@" 2>/dev/null </dev/null 9>&-) ||
+        status=$?
+    # 137 when it had to be killed. Starting another instance would not help, and the two would compete.
+    ((status != 124 && status != 137)) || fail "the running picker does not answer"
+    ((status != 127)) || fail "qs was not found: $qs"
+    ((status == 0)) || return 1
+    case $1 in
+        state) [[ $answer == open || $answer == closed ]] ;;
+        ready) [[ $answer == true ]] ;;
+        *) [[ -z $answer ]] ;;
+    esac
+}
+
+running() { call state; }
+
+require_runtime_directory() {
+    local mode
+    runtime=${XDG_RUNTIME_DIR:-}
+    [[ -n $runtime ]] || fail "XDG_RUNTIME_DIR is not set"
+    [[ $runtime == /* && ! -L $runtime && -d $runtime && -O $runtime ]] || fail "XDG_RUNTIME_DIR is not a directory of this user: $runtime"
+    mode=$(stat -c '%a' -- "$runtime" 2>/dev/null) || fail "XDG_RUNTIME_DIR cannot be inspected: $runtime"
+    (( (8#$mode & 8#022) == 0 )) || fail "XDG_RUNTIME_DIR is writable by other users: $runtime"
+    # What a start writes into the environment of its instance. It names the runtime dir and Wayland display
+    # as well, so stopping a nested session never kills a live desktop instance sharing XDG_RUNTIME_DIR.
+    mark_prefix="QUICKSHELL_WALLPAPER_START=$runtime:${WAYLAND_DISPLAY:-}:$config:"
+}
+
+# Hold the start lock until this process ends, so only one caller at a time starts or stops an instance.
+lock() {
+    local file=$runtime/quickshell-wallpaper.lock old_umask
+    [[ ! -L $file ]] || fail "this symlink belongs to something else: $file"
+    old_umask=$(umask)
+    umask 077
+    exec 9>>"$file"  # Not `>`, which would empty the file.
+    umask "$old_umask"
+    flock -w $((START_SECONDS + CALL_SECONDS + END_SECONDS)) 9 || fail "another start or stop of the picker does not end"
+}
+
+# Print the processes whose environment has a mark that begins with this text.
+marked() {
+    local file entry
+    # grep looks for the mark first, because bash takes half a second to read the environments of all processes.
+    grep -lsz '^QUICKSHELL_WALLPAPER_START=' /proc/[0-9]*/environ | while IFS= read -r file; do
+        while IFS= read -r -d '' entry; do
+            [[ $entry != "$1"* ]] || printf '%s\n' "${file//[!0-9]/}"
+        done 2>/dev/null <"$file"
+    done 2>/dev/null || true
+}
+
+# End instances that qs may not know, such as what a failed start leaves behind. A detached instance is no child of this
+# script, so its environment is what tells it from every other process. Runs before the lock is released.
+end_marked() {
+    local begin=$SECONDS signal pids
+    while true; do
+        mapfile -t pids < <(marked "$1")
+        ((${#pids[@]})) || return 0
+        ((SECONDS - begin <= END_SECONDS)) || break
+        signal=TERM
+        ((SECONDS - begin < 2)) || signal=KILL
+        kill -s "$signal" "${pids[@]}" 2>/dev/null || true
+        sleep 0.05
+    done
+    printf 'quickshell-wallpaper: these processes of the picker do not end: %s\n' "${pids[*]}" >&2
+    return 1
+}
+
+# Start an instance unless one runs. The caller holds the lock.
+start() {
+    # Another caller can have started it while this one waited for the lock.
+    ! running || return 0
+    local deadline=$((SECONDS + START_SECONDS))
+    mark=$mark_prefix$$-$EPOCHREALTIME
+    trap 'end_marked "$mark"' EXIT
+    # -d detaches the instance and returns once it is loaded; -n refuses a second one that was started without
+    # this script. The instance must not inherit the lock.
+    (cd -- "$HOME" && export "${mark?}" && exec timeout -k "$KILL_GRACE" "$START_SECONDS" "$qs" -n -d -p "$config") </dev/null >/dev/null 2>&1 9>&- ||
+        fail "the picker did not start; see: qs log -p '$config'"
+    until running; do
+        ((SECONDS < deadline)) || fail "the picker did not answer within $START_SECONDS s; see: qs log -p '$config'"
+        sleep 0.05
+    done
+    trap - EXIT
+}
+
+# Wait until the helper of the running instance can answer. Without it the picker opens, but finds nothing.
+wait_for_helper() {
+    local deadline=$((SECONDS + HELPER_SECONDS))
+    until call ready; do
+        ((SECONDS < deadline)) || fail "the picker runs, but its helper does not; see: qs log -p '$config'"
+        sleep 0.05
+    done
+}
+
+# Ask qs to end the instance until it knows of none, for at most this many seconds. It reports a failed connection with
+# the same status as a missing instance, so status and output decide together. An instance on another display is
+# reported by a longer line and is still there.
+kill_known() {
+    local deadline=$((SECONDS + $1)) left=$1 output status line
+    while true; do
+        status=0
+        output=$(timeout -k "$KILL_GRACE" "$left" "$qs" kill -p "$config" 2>&1 </dev/null 9>&-) || status=$?
+        ((status != 127)) || fail "qs was not found: $qs"
+        if ((status == 255)); then
+            while IFS= read -r line; do
+                [[ $line != 'No running instances for "'*'"' || $line == *'" present on the current display '* ]] || return 0
+            done <<<"$output"
+        fi
+        [[ -z $output ]] || last_answer=$output
+        left=$((deadline - SECONDS))
+        ((left > 0)) || return 1
+        sleep 0.05
+    done
+}
+
+# End the instance, also one that still loads or answers no calls.
+stop() {
+    last_answer=""
+    local known=0
+    kill_known "$CALL_SECONDS" || known=1
+    end_marked "$mark_prefix"
+    ((known == 0)) || kill_known 1 || fail "the picker still runs, as far as qs can tell${last_answer:+: $last_answer}"
+}
+
+command=${1:-}
+case $command in
+    toggle | open | random) (($# <= 2)) || misuse "$command takes at most one monitor" ;;
+    apply) (($# == 3 || $# == 4)) || misuse "apply takes a monitor, a path and at most a fit mode" ;;
+    close | refresh | start | stop | status) (($# == 1)) || misuse "$command takes no arguments" ;;
+    help | -h | --help)
+        usage
+        exit
+        ;;
+    "") misuse "a command is missing" ;;
+    *) misuse "unknown command: $command" ;;
+esac
+
+case $command in
+    toggle | open)
+        require_runtime_directory
+        monitor=${2:-}
+        call "$command" "$monitor" && exit
+        lock
+        start
+        # Not always `open`: a second press that reached the new instance first has opened it already.
+        call "$command" "$monitor" || fail "the picker did not answer"
+        ;;
+    close | refresh)
+        # Without an instance nothing is open.
+        call "$command" || true
+        ;;
+    start)
+        require_runtime_directory
+        lock
+        start
+        exec 9>&-
+        wait_for_helper
+        ;;
+    stop)
+        require_runtime_directory
+        lock
+        stop
+        ;;
+    status)
+        if running; then
+            echo running
+        else
+            echo stopped
+            exit 1
+        fi
+        ;;
+    random | apply)
+        arguments=("${@:2}")
+        # The backend runs in the checkout, where a relative path would mean another file.
+        if [[ $command == apply && -n $3 && $3 != /* ]]; then arguments[1]=$PWD/$3; fi
+        status=0
+        (cd -- "$root" && exec python3 -B -m backend.cli "$command" -- "${arguments[@]}") || status=$?
+        ((status == 0)) || exit "$status"
+        # In the background and without the output of the caller, who must not wait for a picker that hangs.
+        (call refresh) </dev/null >/dev/null 2>&1 &
+        ;;
+esac
