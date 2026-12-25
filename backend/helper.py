@@ -7,12 +7,15 @@ session Undo stack, belongs to the single apply worker.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import os
 import queue
+import subprocess
 import sys
 import threading
+import time
 import traceback
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -22,7 +25,7 @@ from typing import BinaryIO
 from backend import hyprpaper
 from backend.hyprpaper import ApplyOutcome, Assignment, Budget, Monitor, Plan, Snapshot
 from backend.prefs import PrefsStore
-from backend.raster import RasterDecoder, WallpaperValidationError
+from backend.raster import PROJECT_ROOT, RasterDecoder, WallpaperValidationError
 from backend.scanner import (
     ScanError,
     WallpaperItem,
@@ -37,7 +40,8 @@ from backend.thumbs import ThumbnailCache
 
 PROTOCOL_VERSION = 1
 MAX_UNDO_DEPTH = 50
-THUMB_WORKERS = min(4, os.cpu_count() or 2)
+THUMB_WORKERS = min(8, max(2, (os.cpu_count() or 4) // 2))
+THUMB_IDLE_REAP_SECONDS = 1.5
 
 Emit = Callable[[dict], None]
 
@@ -101,38 +105,149 @@ class ThumbJob:
     size_bytes: int
 
 
+class _ThumbWorkerProcess:
+    """One short-lived subprocess serving backend.thumbs --worker requests."""
+
+    def __init__(self, cache_dir: str):
+        self._cache_dir = cache_dir
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[bytes] | None = None
+
+    def render(self, job: ThumbJob) -> tuple[str, str | None]:
+        payload = (
+            json.dumps(
+                {"path": job.path, "mtime_ns": job.mtime_ns, "size_bytes": job.size_bytes},
+                ensure_ascii=True,
+            ).encode("ascii")
+            + b"\n"
+        )
+        with self._lock:
+            proc = self._ensure_started()
+            try:
+                assert proc.stdin is not None and proc.stdout is not None
+                proc.stdin.write(payload)
+                proc.stdin.flush()
+                line = proc.stdout.readline()
+            except OSError as error:
+                self._stop_locked()
+                return "", str(error) or type(error).__name__
+            if not line:
+                self._stop_locked()
+                return "", "Thumbnail worker exited unexpectedly"
+            answer = json.loads(line)
+            return answer.get("thumb", ""), answer.get("error")
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop_locked()
+
+    def _ensure_started(self) -> subprocess.Popen[bytes]:
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        self._proc = subprocess.Popen(
+            (sys.executable, "-B", "-u", "-m", "backend.thumbs", "--worker", self._cache_dir),
+            cwd=PROJECT_ROOT,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            bufsize=0,
+        )
+        return self._proc
+
+    def _stop_locked(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        with contextlib.suppress(OSError):
+            if proc.stdin:
+                proc.stdin.close()
+        try:
+            proc.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=0.5)
+        with contextlib.suppress(OSError):
+            if proc.stdout:
+                proc.stdout.close()
+
+
 class ThumbnailPool:
-    """Renders thumbnails of the current generation, visible ones first."""
+    """Renders thumbnails of the current generation, visible ones first.
+
+    Warm cache hits are resolved inline from a directory snapshot without
+    spawning worker processes. Cache misses run in short-lived subprocess
+    workers (multi-core decode/resize with zero GIL contention) that exit
+    automatically when idle or closed so Pillow's C heap is reclaimed by the OS.
+    """
 
     def __init__(self, cache: ThumbnailCache, gate: GenerationGate, workers: int = THUMB_WORKERS):
         self._cache = cache
         self._gate = gate
+        self._use_subprocesses = isinstance(cache, ThumbnailCache)
         self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="thumb")
         self._lock = threading.Lock()
         self._generation: int | None = None
         self._pending: dict[str, ThumbJob] = {}
         self._urgent: list[str] = []
+        self._in_flight = 0
+        self._existing: dict[str, float] = {}
+        self._reap_timer: threading.Timer | None = None
+        self._worker_local = threading.local()
+        self._subprocesses: list[_ThumbWorkerProcess] = []
+        self._subprocesses_lock = threading.Lock()
         # Finished jobs of this generation and their files, which prune() may evict later.
         # Failed ones are left out, so that scrolling does not retry broken images.
         self._rendered: dict[str, tuple[ThumbJob, str]] = {}
 
     def reset(self, generation: int | None) -> None:
         """Drop all queued work and accept only ``generation`` from now on."""
+        existing = self._cache.lookup_existing() if (self._use_subprocesses and generation is not None) else {}
         with self._lock:
             self._generation = generation
             self._pending.clear()
             self._urgent.clear()
             self._rendered.clear()
+            self._existing = existing
+            if self._reap_timer is not None:
+                self._reap_timer.cancel()
+                self._reap_timer = None
+        if generation is None:
+            self._reap_idle_workers()
+        else:
+            self._schedule_reap()
 
     def enqueue(self, generation: int, items: list[WallpaperItem]) -> None:
+        hits: list[tuple[ThumbJob, str]] = []
         with self._lock:
             if generation != self._generation:
                 return
             for item in items:
                 if item.corrupt:
                     continue
-                self._pending[item.path] = ThumbJob(item.path, item.mtime_ns, item.size_bytes)
+                job = ThumbJob(item.path, item.mtime_ns, item.size_bytes)
+                if self._use_subprocesses:
+                    name = self._cache.filename_for(item.path, item.mtime_ns, item.size_bytes)
+                    if name in self._existing:
+                        target = os.path.join(self._cache.directory, name)
+                        try:
+                            st = os.stat(target)
+                        except FileNotFoundError:
+                            self._existing.pop(name, None)
+                        else:
+                            self._cache.touch_if_stale(target, st.st_mtime)
+                            self._rendered[item.path] = (job, target)
+                            hits.append((job, target))
+                            continue
+                self._pending[item.path] = job
+                if self._reap_timer is not None:
+                    self._reap_timer.cancel()
+                    self._reap_timer = None
                 self._executor.submit(self._run_next)
+        for job, target in hits:
+            self._gate.emit(
+                generation,
+                {"event": "thumb_ready", "path": job.path, "thumb_url": file_url(target), "error": None},
+            )
 
     def prioritize(self, generation: int, paths: list[str]) -> None:
         """Render these next, including finished ones whose file was evicted."""
@@ -144,7 +259,11 @@ class ThumbnailPool:
                 job, thumbnail = self._rendered.get(path, (None, ""))
                 if job and not os.path.exists(thumbnail):
                     del self._rendered[path]
+                    self._existing.pop(os.path.basename(thumbnail), None)
                     self._pending[path] = job
+                    if self._reap_timer is not None:
+                        self._reap_timer.cancel()
+                        self._reap_timer = None
                     self._executor.submit(self._run_next)
                     requeued = True
             # Reversed because _take() pops from the end.
@@ -159,6 +278,38 @@ class ThumbnailPool:
     def shutdown(self) -> None:
         self.reset(None)
         self._executor.shutdown(wait=True, cancel_futures=True)
+        self._reap_idle_workers()
+
+    def _get_worker(self) -> _ThumbWorkerProcess:
+        worker = getattr(self._worker_local, "proc", None)
+        if worker is None:
+            worker = _ThumbWorkerProcess(self._cache.directory)
+            self._worker_local.proc = worker
+            with self._subprocesses_lock:
+                self._subprocesses.append(worker)
+        return worker
+
+    def _reap_idle_workers(self) -> None:
+        with self._lock:
+            if self._pending or self._in_flight > 0:
+                return
+        with self._subprocesses_lock:
+            workers = list(self._subprocesses)
+        for worker in workers:
+            worker.stop()
+
+    def _schedule_reap(self) -> None:
+        if not self._use_subprocesses:
+            return
+        with self._lock:
+            if self._pending or self._in_flight > 0:
+                return
+            if self._reap_timer is not None:
+                self._reap_timer.cancel()
+            timer = threading.Timer(THUMB_IDLE_REAP_SECONDS, self._reap_idle_workers)
+            timer.daemon = True
+            self._reap_timer = timer
+            timer.start()
 
     def _take(self) -> tuple[int, ThumbJob] | None:
         with self._lock:
@@ -167,7 +318,9 @@ class ThumbnailPool:
             while self._urgent:
                 job = self._pending.pop(self._urgent.pop(), None)
                 if job:
+                    self._in_flight += 1
                     return self._generation, job
+            self._in_flight += 1
             return self._generation, self._pending.pop(next(iter(self._pending)))
 
     def _run_next(self) -> None:
@@ -177,20 +330,30 @@ class ThumbnailPool:
         if taken is None:
             return
         generation, job = taken
-        url, error = "", None
+        thumbnail, url, error = "", "", None
         try:
-            thumbnail = self._cache.get_or_create(job.path, job.mtime_ns, job.size_bytes)
-            url = file_url(thumbnail)
+            if self._use_subprocesses:
+                thumbnail, error = self._get_worker().render(job)
+                if thumbnail and not error:
+                    url = file_url(thumbnail)
+            else:
+                thumbnail = self._cache.get_or_create(job.path, job.mtime_ns, job.size_bytes)
+                url = file_url(thumbnail)
         # Decoders raise many unrelated types; one bad file must not affect the others.
         except Exception as failure:
             error = str(failure) or type(failure).__name__
-        with self._lock:
-            if url and generation == self._generation:
-                self._rendered[job.path] = job, thumbnail
+        finally:
+            with self._lock:
+                self._in_flight -= 1
+                if url and generation == self._generation:
+                    self._rendered[job.path] = job, thumbnail
+                    if self._use_subprocesses:
+                        self._existing[os.path.basename(thumbnail)] = time.time()
         self._gate.emit(
             generation,
             {"event": "thumb_ready", "path": job.path, "thumb_url": url, "error": error},
         )
+        self._schedule_reap()
 
 
 # Scanning -------------------------------------------------------------------
@@ -214,6 +377,7 @@ class ScanWorker:
         self._next: ScanJob | None = None
         self._active: ScanJob | None = None
         self._stopping = False
+        self._metadata_cache: dict[tuple[str, int, int, int, int, int], tuple[int, int, bool]] = {}
         self._thread = threading.Thread(target=self._run, name="scan", daemon=True)
 
     def start(self) -> None:
@@ -269,7 +433,13 @@ class ScanWorker:
                 display_dir=shorten_home(folder),
                 subfolders=job.subfolders,
             )
-            summary = scan_folder(folder, job.subfolders, emit_chunk, job.cancelled.is_set)
+            summary = scan_folder(
+                folder,
+                job.subfolders,
+                emit_chunk,
+                job.cancelled.is_set,
+                metadata_cache=self._metadata_cache,
+            )
             if summary is not None:
                 emit("scan_done", folder=folder, **summary.to_dict())
                 self._thumbs.prune_after_queue()

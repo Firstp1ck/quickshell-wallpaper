@@ -143,6 +143,36 @@ def _read_webp(stream: BinaryIO) -> ImageHeader:
     raise ImageHeaderError("WebP header is damaged")
 
 
+def parse_exif_orientation(data: bytes) -> int:
+    """Return EXIF orientation (1..8) from raw TIFF/EXIF bytes without Pillow."""
+    if not data:
+        return 1
+    if data.startswith(b"Exif\x00\x00"):
+        data = data[6:]
+    if len(data) < 8:
+        return 1
+    order = "<" if data[:2] == b"II" else ">" if data[:2] == b"MM" else ""
+    if not order:
+        return 1
+    try:
+        magic, ifd_offset = struct.unpack(order + "HI", data[2:8])
+        if magic != 42 or ifd_offset + 2 > len(data):
+            return 1
+        (count,) = struct.unpack(order + "H", data[ifd_offset : ifd_offset + 2])
+        pos = ifd_offset + 2
+        for _ in range(min(count, 256)):
+            if pos + 12 > len(data):
+                break
+            tag, field_type, num = struct.unpack(order + "HHI", data[pos : pos + 8])
+            if tag == 0x0112 and field_type == 3 and num >= 1:
+                (value,) = struct.unpack(order + "H", data[pos + 8 : pos + 10])
+                return value if 1 <= value <= 8 else 1
+            pos += 12
+    except struct.error:
+        return 1
+    return 1
+
+
 def _find_webp_exif(stream: BinaryIO, position: int) -> bytes:
     stream.seek(position)
     while len(chunk := stream.read(8)) == 8:

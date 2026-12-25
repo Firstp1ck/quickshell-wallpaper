@@ -15,8 +15,6 @@ import sys
 import time
 from collections.abc import Iterator
 
-from PIL import Image
-
 from backend.image_header import ImageHeader, read_image_header
 
 MAX_PIXELS = 100_000_000
@@ -28,8 +26,13 @@ DECODER_EXIT_TIMEOUT = 0.5
 # Keeps an answer below PIPE_BUF, so it always arrives in one piece.
 MAX_ERROR_CHARS = 300
 
-# Second line of defence behind check_pixel_cap(), for files that only Pillow recognizes.
-Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+
+def _pillow_image():
+    from PIL import Image
+
+    # Second line of defence behind check_pixel_cap(), for files that only Pillow recognizes.
+    Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+    return Image
 
 
 class WallpaperError(Exception):
@@ -52,12 +55,13 @@ def check_pixel_cap(width: int, height: int) -> None:
 
 
 @contextlib.contextmanager
-def open_raster(path: str) -> Iterator[Image.Image]:
+def open_raster(path: str) -> Iterator[object]:
     """Open a supported image that is within the pixel cap, without decoding it.
 
     Restricting the formats keeps a mislabelled file from reaching Pillow
     decoders that hyprpaper has no counterpart for, such as EPS.
     """
+    Image = _pillow_image()
     with open(path, "rb") as stream:
         header = read_image_header(stream)
         if header:
@@ -73,6 +77,7 @@ def read_header(path: str) -> ImageHeader:
         header = read_image_header(stream)
         if header:
             return header
+        Image = _pillow_image()
         with Image.open(stream, formats=RASTER_FORMATS) as image:
             return ImageHeader(*image.size, image.info.get("exif", b""))
 

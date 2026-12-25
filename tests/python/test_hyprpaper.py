@@ -112,8 +112,12 @@ def test_oversized_webp_never_reaches_pillow(fake, huge_webp, monkeypatch, kind)
         validate_raster_image(path)
 
 
-def test_pillow_pixel_guard_stays_enabled():
-    assert raster.Image.MAX_IMAGE_PIXELS == raster.MAX_PIXELS
+def test_pillow_pixel_guard_stays_enabled(make_image):
+    path = make_image("guard.png")
+    with raster.open_raster(path):
+        from PIL import Image
+
+        assert Image.MAX_IMAGE_PIXELS == raster.MAX_PIXELS
 
 
 def test_damaged_webp_header_is_not_handed_to_pillow(huge_webp, monkeypatch):

@@ -8,8 +8,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from urllib.parse import quote
 
-from PIL import ExifTags, Image
-
+from backend.image_header import parse_exif_orientation
 from backend.raster import read_header
 
 EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
@@ -18,6 +17,7 @@ ULTRAWIDE_ASPECT = 2.1
 FOLDER_ENV = "QUICKSHELL_WALLPAPER_DIR"
 DEFAULT_FOLDERS = ("~/Bilder/02_Bilder/WallPaper", "~/Pictures/Wallpapers", "~/Pictures")
 ROTATED_ORIENTATIONS = (5, 6, 7, 8)
+METADATA_CACHE_LIMIT = 4096
 
 
 class ScanError(Exception):
@@ -156,12 +156,13 @@ def scan_folder(
     emit_chunk: Callable[[list[WallpaperItem]], None],
     is_cancelled: Callable[[], bool] = lambda: False,
     chunk_size: int = CHUNK_SIZE,
+    metadata_cache: dict[tuple[str, int, int, int, int, int], tuple[int, int, bool]] | None = None,
 ) -> ScanSummary | None:
     """Scan ``folder`` and emit item batches. Returns None when cancelled."""
     summary = ScanSummary()
     chunk: list[WallpaperItem] = []
     for found in find_files(folder, subfolders, is_cancelled, summary):
-        item = read_item(found, folder)
+        item = read_item(found, folder, metadata_cache=metadata_cache)
         if item is None:
             continue
         summary.total += 1
@@ -177,7 +178,11 @@ def scan_folder(
     return summary
 
 
-def read_item(found: FoundFile, folder: str) -> WallpaperItem | None:
+def read_item(
+    found: FoundFile,
+    folder: str,
+    metadata_cache: dict[tuple[str, int, int, int, int, int], tuple[int, int, bool]] | None = None,
+) -> WallpaperItem | None:
     """Read one file's metadata; None if it vanished since it was listed."""
     try:
         info = os.stat(found.path)
@@ -185,12 +190,28 @@ def read_item(found: FoundFile, folder: str) -> WallpaperItem | None:
         return None
     if not stat.S_ISREG(info.st_mode):
         return None
-    try:
-        width, height = read_dimensions(found.path)
-        corrupt = width <= 0 or height <= 0
-    # Decoders raise many unrelated types for bad headers; one file must not end the scan.
-    except Exception:
-        width, height, corrupt = 0, 0, True
+    cache_key = (
+        found.path,
+        info.st_dev,
+        info.st_ino,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+        info.st_size,
+    )
+    cached = metadata_cache.get(cache_key) if metadata_cache is not None else None
+    if cached is not None:
+        width, height, corrupt = cached
+    else:
+        try:
+            width, height = read_dimensions(found.path)
+            corrupt = width <= 0 or height <= 0
+        # Decoders raise many unrelated types for bad headers; one file must not end the scan.
+        except Exception:
+            width, height, corrupt = 0, 0, True
+        if metadata_cache is not None:
+            if len(metadata_cache) >= METADATA_CACHE_LIMIT:
+                metadata_cache.clear()
+            metadata_cache[cache_key] = (width, height, corrupt)
     aspect = 0.0 if corrupt else round(width / height, 4)
     return WallpaperItem(
         path=found.path,
@@ -225,9 +246,4 @@ def read_dimensions(path: str) -> tuple[int, int]:
 def _exif_orientation(data: bytes) -> int:
     if not data:
         return 1
-    try:
-        exif = Image.Exif()
-        exif.load(data)
-        return exif.get(ExifTags.Base.Orientation, 1)
-    except Exception:
-        return 1
+    return parse_exif_orientation(data)
