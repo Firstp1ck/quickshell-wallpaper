@@ -1,0 +1,52 @@
+{
+  "event": "state",
+  "id": 2,
+  "monitors": [
+    {
+      "name": "DP-1",
+      "focused": true,
+      "width": 2560,
+      "height": 1440,
+      "scale": 1.0,
+      "transform": 0,
+      "eff_width": 2560,
+      "eff_height": 1440,
+      "aspect": 1.7778
+    },
+    {
+      "name": "DP-2",
+      "focused": false,
+      "width": 1920,
+      "height": 1080,
+      "scale": 1.0,
+      "transform": 1,
+      "eff_width": 1080,
+      "eff_height": 1920,
+      "aspect": 0.5625
+    }
+  ],
+  "active": null,
+  "prefs": {
+    "folder": "/home/user/Pictures/Wallpapers",
+    "recent_folders": [
+      "/home/user/Pictures/Wallpapers",
+      "/mnt/photos"
+    ],
+    "subfolders": true,
+    "sort": "name",
+    "sort_dir": "asc",
+    "fit_mode": "cover",
+    "columns": 4,
+    "favorites": [
+      "/home/user/Pictures/Wallpapers/forest.jpg"
+    ]
+  },
+  "folder": "/home/user/Pictures/Wallpapers",
+  "undo_depth": 0,
+  "theme": {
+    "scheme": "dark",
+    "source": "portal"
+  },
+  "warning": null,
+  "error": "hyprpaper: can't send: failed to connect to hyprpaper (is it running?)"
+}

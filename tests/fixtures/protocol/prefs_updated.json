@@ -1,0 +1,21 @@
+{
+  "event": "prefs_updated",
+  "id": 7,
+  "prefs": {
+    "folder": "/home/user/Pictures/Wallpapers",
+    "recent_folders": [
+      "/home/user/Pictures/Wallpapers",
+      "/mnt/photos"
+    ],
+    "subfolders": true,
+    "sort": "name",
+    "sort_dir": "asc",
+    "fit_mode": "cover",
+    "columns": 4,
+    "favorites": [
+      "/home/user/Pictures/Wallpapers/forest.jpg",
+      "/home/user/Pictures/Wallpapers/city lights.png"
+    ]
+  },
+  "warning": "Preferences are not saved: Permission denied"
+}

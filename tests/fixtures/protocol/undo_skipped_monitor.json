@@ -1,0 +1,35 @@
+{
+  "event": "apply_result",
+  "request_id": "undo-1",
+  "ok": true,
+  "action": "undo",
+  "summary": "Restored forest.jpg to DP-1 (Cover); DP-2 skipped: monitor is no longer connected",
+  "per_monitor": [
+    {
+      "ok": true,
+      "monitor": "DP-1",
+      "status": "confirmed",
+      "requested_path": "/home/user/Pictures/Wallpapers/forest.jpg",
+      "observed_path": "/home/user/Pictures/Wallpapers/forest.jpg",
+      "fit_mode": "cover",
+      "changed": true,
+      "error": null
+    },
+    {
+      "ok": false,
+      "monitor": "DP-2",
+      "status": "skipped",
+      "requested_path": null,
+      "observed_path": null,
+      "fit_mode": null,
+      "changed": false,
+      "error": "monitor is no longer connected"
+    }
+  ],
+  "active": {
+    "DP-1": "/home/user/Pictures/Wallpapers/forest.jpg"
+  },
+  "undo_depth": 0,
+  "error": null,
+  "chosen_path": null
+}

@@ -1,0 +1,9 @@
+{
+  "event": "error",
+  "code": "bad_request",
+  "message": "Unknown preference 'opacity'",
+  "cmd": "set_prefs",
+  "id": 8,
+  "generation": null,
+  "request_id": null
+}

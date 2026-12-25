@@ -1,0 +1,636 @@
+"""Persistent JSONL helper behind the picker. See docs/protocol.md.
+
+The main thread reads stdin and only dispatches, so a new scan generation
+cancels the old one immediately. Everything that talks to hyprctl, and the
+session Undo stack, belongs to the single apply worker.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import os
+import queue
+import sys
+import threading
+import traceback
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import BinaryIO
+
+from backend import hyprpaper
+from backend.hyprpaper import ApplyOutcome, Assignment, Budget, Monitor, Plan, Snapshot
+from backend.prefs import PrefsStore
+from backend.raster import RasterDecoder, WallpaperValidationError
+from backend.scanner import (
+    ScanError,
+    WallpaperItem,
+    check_folder,
+    file_url,
+    resolve_folder,
+    scan_folder,
+    shorten_home,
+)
+from backend.theme import ThemeWatcher
+from backend.thumbs import ThumbnailCache
+
+PROTOCOL_VERSION = 1
+MAX_UNDO_DEPTH = 50
+THUMB_WORKERS = min(4, os.cpu_count() or 2)
+
+Emit = Callable[[dict], None]
+
+
+class RequestError(Exception):
+    """A malformed request."""
+
+
+class EventWriter:
+    """Writes one JSON event per line; safe to call from any thread."""
+
+    def __init__(self, stream: BinaryIO):
+        self._stream = stream
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def emit(self, event: dict) -> None:
+        # ASCII output carries undecodable file names as escaped surrogates.
+        line = json.dumps(event, separators=(",", ":")).encode("ascii") + b"\n"
+        with self._lock:
+            if self._closed:
+                return
+            try:
+                self._stream.write(line)
+                self._stream.flush()
+            except (BrokenPipeError, ValueError):
+                # The picker is gone. Its closed stdin ends the helper.
+                self._closed = True
+
+
+class GenerationGate:
+    """Publishes scan and thumbnail events of the open generation only.
+
+    Checking the generation and writing the event happen under one lock. So once
+    switch_to() returns, no event of an earlier generation can follow. It may
+    have to wait for an event that is being written at that moment.
+    """
+
+    def __init__(self, emit: Emit):
+        self._emit = emit
+        self._pub_lock = threading.Lock()
+        self._generation: int | None = None
+
+    def switch_to(self, generation: int | None) -> None:
+        with self._pub_lock:
+            self._generation = generation
+
+    def emit(self, generation: int, event: dict) -> None:
+        with self._pub_lock:
+            if generation == self._generation:
+                self._emit({**event, "generation": generation})
+
+
+# Thumbnails -----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ThumbJob:
+    path: str
+    mtime_ns: int
+    size_bytes: int
+
+
+class ThumbnailPool:
+    """Renders thumbnails of the current generation, visible ones first."""
+
+    def __init__(self, cache: ThumbnailCache, gate: GenerationGate, workers: int = THUMB_WORKERS):
+        self._cache = cache
+        self._gate = gate
+        self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="thumb")
+        self._lock = threading.Lock()
+        self._generation: int | None = None
+        self._pending: dict[str, ThumbJob] = {}
+        self._urgent: list[str] = []
+        # Finished jobs of this generation and their files, which prune() may evict later.
+        # Failed ones are left out, so that scrolling does not retry broken images.
+        self._rendered: dict[str, tuple[ThumbJob, str]] = {}
+
+    def reset(self, generation: int | None) -> None:
+        """Drop all queued work and accept only ``generation`` from now on."""
+        with self._lock:
+            self._generation = generation
+            self._pending.clear()
+            self._urgent.clear()
+            self._rendered.clear()
+
+    def enqueue(self, generation: int, items: list[WallpaperItem]) -> None:
+        with self._lock:
+            if generation != self._generation:
+                return
+            for item in items:
+                if item.corrupt:
+                    continue
+                self._pending[item.path] = ThumbJob(item.path, item.mtime_ns, item.size_bytes)
+                self._executor.submit(self._run_next)
+
+    def prioritize(self, generation: int, paths: list[str]) -> None:
+        """Render these next, including finished ones whose file was evicted."""
+        requeued = False
+        with self._lock:
+            if generation != self._generation:
+                return
+            for path in paths:
+                job, thumbnail = self._rendered.get(path, (None, ""))
+                if job and not os.path.exists(thumbnail):
+                    del self._rendered[path]
+                    self._pending[path] = job
+                    self._executor.submit(self._run_next)
+                    requeued = True
+            # Reversed because _take() pops from the end.
+            self._urgent = list(reversed(paths))
+        if requeued:
+            self.prune_after_queue()
+
+    def prune_after_queue(self) -> None:
+        # The executor is first-in first-out, so this runs after the queued thumbnails.
+        self._executor.submit(self._cache.prune)
+
+    def shutdown(self) -> None:
+        self.reset(None)
+        self._executor.shutdown(wait=True, cancel_futures=True)
+
+    def _take(self) -> tuple[int, ThumbJob] | None:
+        with self._lock:
+            if self._generation is None or not self._pending:
+                return None
+            while self._urgent:
+                job = self._pending.pop(self._urgent.pop(), None)
+                if job:
+                    return self._generation, job
+            return self._generation, self._pending.pop(next(iter(self._pending)))
+
+    def _run_next(self) -> None:
+        # Each submission only stands for "one more job"; which job is decided
+        # here, so prioritize() also affects work that was submitted earlier.
+        taken = self._take()
+        if taken is None:
+            return
+        generation, job = taken
+        url, error = "", None
+        try:
+            thumbnail = self._cache.get_or_create(job.path, job.mtime_ns, job.size_bytes)
+            url = file_url(thumbnail)
+        # Decoders raise many unrelated types; one bad file must not affect the others.
+        except Exception as failure:
+            error = str(failure) or type(failure).__name__
+        with self._lock:
+            if url and generation == self._generation:
+                self._rendered[job.path] = job, thumbnail
+        self._gate.emit(
+            generation,
+            {"event": "thumb_ready", "path": job.path, "thumb_url": url, "error": error},
+        )
+
+
+# Scanning -------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ScanJob:
+    generation: int
+    folder: str
+    subfolders: bool
+    cancelled: threading.Event = field(default_factory=threading.Event)
+
+
+class ScanWorker:
+    """Runs only the newest scan; submitting another one cancels it."""
+
+    def __init__(self, thumbs: ThumbnailPool, gate: GenerationGate):
+        self._thumbs = thumbs
+        self._gate = gate
+        self._condition = threading.Condition()
+        self._next: ScanJob | None = None
+        self._active: ScanJob | None = None
+        self._stopping = False
+        self._thread = threading.Thread(target=self._run, name="scan", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def submit(self, job: ScanJob) -> None:
+        with self._condition:
+            self._cancel_locked()
+            self._next = job
+            self._condition.notify()
+
+    def cancel(self) -> None:
+        with self._condition:
+            self._cancel_locked()
+
+    def stop(self) -> None:
+        with self._condition:
+            self._cancel_locked()
+            self._stopping = True
+            self._condition.notify()
+        self._thread.join()
+
+    def _cancel_locked(self) -> None:
+        self._next = None
+        if self._active:
+            self._active.cancelled.set()
+
+    def _run(self) -> None:
+        while True:
+            with self._condition:
+                self._active = None
+                self._condition.wait_for(lambda: self._next or self._stopping)
+                if self._stopping:
+                    return
+                job, self._next = self._next, None
+                self._active = job
+            self._scan(job)
+
+    def _scan(self, job: ScanJob) -> None:
+        def emit(event: str, **fields: object) -> None:
+            self._gate.emit(job.generation, {"event": event, **fields})
+
+        def emit_chunk(items: list[WallpaperItem]) -> None:
+            emit("scan_chunk", items=[item.to_dict() for item in items])
+            self._thumbs.enqueue(job.generation, items)
+
+        folder = job.folder
+        try:
+            folder = check_folder(job.folder)
+            emit(
+                "scan_start",
+                folder=folder,
+                display_dir=shorten_home(folder),
+                subfolders=job.subfolders,
+            )
+            summary = scan_folder(folder, job.subfolders, emit_chunk, job.cancelled.is_set)
+            if summary is not None:
+                emit("scan_done", folder=folder, **summary.to_dict())
+                self._thumbs.prune_after_queue()
+        except ScanError as error:
+            emit("scan_error", folder=folder, error=str(error))
+        except Exception as error:
+            traceback.print_exc()
+            emit("scan_error", folder=folder, error=f"Scan failed: {error}")
+
+
+# Applying -------------------------------------------------------------------
+
+
+class ApplySession:
+    """Applies wallpapers and owns the in-memory Undo stack.
+
+    Not thread-safe: only the apply worker may use it.
+    """
+
+    def __init__(self) -> None:
+        self._undo: list[dict[str, Assignment]] = []
+        # listactive does not report fit modes, so remember those applied in this session.
+        self._applied: dict[str, Assignment] = {}
+
+    @property
+    def undo_depth(self) -> int:
+        return len(self._undo)
+
+    def apply(self, target: str, path: str, fit_mode: str) -> ApplyOutcome:
+        return self._remember(hyprpaper.apply_wallpapers({target: path}, fit_mode))
+
+    def random(self, target: str, candidates: list[str], fit_mode: str) -> ApplyOutcome:
+        planner = hyprpaper.random_planner(candidates, target, fit_mode)
+        return self._remember(hyprpaper.apply_plan(planner))
+
+    def shuffle(self, candidates: list[str], fit_mode: str) -> ApplyOutcome:
+        return self._remember(
+            hyprpaper.apply_plan(hyprpaper.shuffle_planner(candidates, fit_mode))
+        )
+
+    def undo(self) -> ApplyOutcome:
+        if not self._undo:
+            return hyprpaper.rejected("Nothing to undo")
+        entry = self._undo[-1]
+
+        def planner(snapshot: Snapshot, budget: Budget) -> Plan:
+            plan = Plan({})
+            decoded: set[str] = set()
+            with RasterDecoder() as decoder:
+                for monitor, prior in entry.items():
+                    if monitor not in snapshot.names:
+                        plan.skipped[monitor] = "monitor is no longer connected"
+                        continue
+                    try:
+                        path = hyprpaper.validate_wallpaper_path(prior.path)
+                        if path not in decoded:
+                            decoder.validate(path, budget.before_final_query())
+                            decoded.add(path)
+                    # Running out of time says nothing about the file, so that error
+                    # ends the undo and keeps the entry.
+                    except WallpaperValidationError as error:
+                        plan.skipped[monitor] = str(error)
+                        continue
+                    plan.assignments[monitor] = Assignment(path, prior.fit_mode)
+            return plan
+
+        outcome = hyprpaper.apply_plan(planner, allow_no_monitors=True)
+        self._remember_fit_modes(outcome)
+        # Skipped monitors can never be restored, so only real failures stay for a retry.
+        # Without results nothing was attempted and the whole entry is still valid.
+        if outcome.results:
+            restored_or_skipped = {
+                r.monitor
+                for r in outcome.results
+                if r.status == "skipped" or r.observed_path == r.requested_path
+            }
+            remaining = {m: prior for m, prior in entry.items() if m not in restored_or_skipped}
+            if remaining:
+                self._undo[-1] = remaining
+            else:
+                self._undo.pop()
+        return outcome
+
+    def _remember(self, outcome: ApplyOutcome) -> ApplyOutcome:
+        # A monitor without an earlier wallpaper has nothing hyprpaper could restore.
+        entry = {
+            monitor: Assignment(path, self._fit_mode_of(monitor, path))
+            for monitor, path in outcome.previous.items()
+            if path
+        }
+        if entry:
+            self._undo = [*self._undo, entry][-MAX_UNDO_DEPTH:]
+        self._remember_fit_modes(outcome)
+        return outcome
+
+    def _remember_fit_modes(self, outcome: ApplyOutcome) -> None:
+        for result in outcome.results:
+            shows_request = result.changed and result.observed_path == result.requested_path
+            if result.ok or shows_request:
+                self._applied[result.monitor] = Assignment(result.requested_path, result.fit_mode)
+
+    def _fit_mode_of(self, monitor: str, path: str) -> str:
+        applied = self._applied.get(monitor)
+        return applied.fit_mode if applied and applied.path == path else "cover"
+
+
+# Requests -------------------------------------------------------------------
+
+
+def _field(request: dict, name: str, kind: type, default: object = ...) -> object:
+    value = request.get(name)
+    if value is None and default is not ...:
+        return default
+    if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
+        raise RequestError(f"'{name}' must be of type {kind.__name__}")
+    return value
+
+
+def _paths(request: dict, name: str) -> list[str]:
+    value = _field(request, name, list)
+    if not all(isinstance(item, str) for item in value):
+        raise RequestError(f"'{name}' must contain only strings")
+    return value
+
+
+def _echo(request: dict, name: str, *kinds: type) -> object:
+    """Return a correlation value, or None if it breaks the protocol's types."""
+    value = request.get(name)
+    return value if type(value) in kinds else None
+
+
+def _request_id(request: dict) -> str | int:
+    value = request.get("request_id")
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise RequestError("'request_id' must be a string or an integer")
+    return value
+
+
+class Helper:
+    def __init__(self, stdin: BinaryIO, stdout: BinaryIO):
+        self._stdin = stdin
+        self._emit = EventWriter(stdout).emit
+        self._prefs = PrefsStore()
+        self._theme = ThemeWatcher(self._on_theme)
+        self._gate = GenerationGate(self._emit)
+        self._thumbs = ThumbnailPool(ThumbnailCache(), self._gate)
+        self._scans = ScanWorker(self._thumbs, self._gate)
+        self._session = ApplySession()
+        self._monitors: list[Monitor] = []
+        self._generation = -1
+        self._stopping = threading.Event()
+        self._apply_queue: queue.SimpleQueue[Callable[[], None] | None] = queue.SimpleQueue()
+        self._apply_thread = threading.Thread(target=self._run_apply, name="apply", daemon=True)
+        self._handlers: dict[str, Callable[[dict], None]] = {
+            "init": self._queue_state,
+            "open": self._queue_state,
+            "refresh": self._queue_state,
+            "scan": self._scan,
+            "prioritize": self._prioritize,
+            "apply": self._queue_apply,
+            "random": self._queue_apply,
+            "shuffle": self._queue_apply,
+            "undo": self._queue_apply,
+            "set_prefs": self._set_prefs,
+            "toggle_favorite": self._toggle_favorite,
+            "close": self._close,
+        }
+
+    def run(self) -> int:
+        """Serve requests until stdin closes."""
+        self._emit({"event": "ready", "protocol_version": PROTOCOL_VERSION})
+        self._scans.start()
+        self._apply_thread.start()
+        self._theme.start()
+        try:
+            for line in iter(self._stdin.readline, b""):
+                if line.strip():
+                    self._dispatch(line)
+        finally:
+            self._shutdown()
+        return 0
+
+    def _shutdown(self) -> None:
+        self._stopping.set()
+        self._apply_queue.put(None)
+        self._gate.switch_to(None)
+        self._scans.stop()
+        self._thumbs.shutdown()
+        self._theme.stop()
+        # An apply that already started finishes within its own deadline.
+        self._apply_thread.join()
+
+    def _dispatch(self, line: bytes) -> None:
+        try:
+            request = json.loads(line)
+        except (ValueError, RecursionError):
+            self._emit_error("bad_request", "Request is not valid JSON", {})
+            return
+        if not isinstance(request, dict):
+            self._emit_error("bad_request", "Request must be an object", {})
+            return
+        command = request.get("cmd")
+        handler = self._handlers.get(command) if isinstance(command, str) else None
+        if handler is None:
+            self._emit_error("unknown_command", f"Unknown command {command!r}", request)
+            return
+        try:
+            handler(request)
+        except (RequestError, ValueError) as error:
+            self._emit_error("bad_request", str(error), request)
+        except Exception as error:
+            traceback.print_exc()
+            self._emit_error("internal", f"{command} failed: {error}", request)
+
+    def _emit_error(self, code: str, message: str, request: dict) -> None:
+        self._emit(
+            {
+                "event": "error",
+                "code": code,
+                "message": message,
+                "cmd": _echo(request, "cmd", str),
+                "id": _echo(request, "id", str, int),
+                "generation": _echo(request, "generation", int),
+                "request_id": _echo(request, "request_id", str, int),
+            }
+        )
+
+    # Handled on the reader thread
+
+    def _scan(self, request: dict) -> None:
+        generation = _field(request, "generation", int)
+        if generation <= self._generation:
+            raise RequestError(f"'generation' must be greater than {self._generation}")
+        prefs = self._prefs.data
+        folder = _field(request, "folder", str, None) or resolve_folder(prefs["folder"])
+        subfolders = _field(request, "subfolders", bool, prefs["subfolders"])
+        self._generation = generation
+        self._gate.switch_to(generation)
+        self._thumbs.reset(generation)
+        self._scans.submit(ScanJob(generation, folder, subfolders))
+
+    def _prioritize(self, request: dict) -> None:
+        self._thumbs.prioritize(_field(request, "generation", int), _paths(request, "paths"))
+
+    def _close(self, _request: dict) -> None:
+        self._gate.switch_to(None)
+        self._scans.cancel()
+        self._thumbs.reset(None)
+
+    def _set_prefs(self, request: dict) -> None:
+        self._emit_prefs(self._prefs.update(_field(request, "patch", dict)), request)
+
+    def _toggle_favorite(self, request: dict) -> None:
+        self._emit_prefs(self._prefs.toggle_favorite(_field(request, "path", str)), request)
+
+    def _emit_prefs(self, prefs: dict, request: dict) -> None:
+        self._emit(
+            {
+                "event": "prefs_updated",
+                "id": _echo(request, "id", str, int),
+                "prefs": prefs,
+                "warning": self._prefs.warning,
+            }
+        )
+
+    def _on_theme(self, scheme: str, source: str) -> None:
+        self._emit({"event": "theme", "scheme": scheme, "source": source})
+
+    # Handled on the apply worker
+
+    def _run_apply(self) -> None:
+        while (task := self._apply_queue.get()) is not None:
+            if not self._stopping.is_set():
+                task()
+
+    def _queue_state(self, request: dict) -> None:
+        # Queued behind applies so that badges never show a half-finished apply.
+        self._apply_queue.put(lambda: self._emit_state(request))
+
+    def _emit_state(self, request: dict) -> None:
+        errors: list[str] = []
+        active = None
+        try:
+            self._monitors = hyprpaper.get_monitors()
+        except hyprpaper.WallpaperError as error:
+            errors.append(f"Monitors: {error}")
+        try:
+            active = hyprpaper.get_active()
+        except hyprpaper.WallpaperError as error:
+            errors.append(f"hyprpaper: {error}")
+        prefs = self._prefs.data
+        self._emit(
+            {
+                "event": "state",
+                "id": _echo(request, "id", str, int),
+                "monitors": [monitor.to_dict() for monitor in self._monitors],
+                "active": active,
+                "prefs": prefs,
+                "folder": resolve_folder(prefs["folder"]),
+                "undo_depth": self._session.undo_depth,
+                "theme": self._theme.current,
+                "warning": self._prefs.warning,
+                "error": "; ".join(errors) or None,
+            }
+        )
+
+    def _queue_apply(self, request: dict) -> None:
+        request_id, action = _request_id(request), request["cmd"]
+        try:
+            run = self._apply_call(action, request)
+        except RequestError as error:
+            # Answer with a result so the picker does not stay in its applying state.
+            run = functools.partial(hyprpaper.rejected, str(error))
+        self._apply_queue.put(lambda: self._run_action(request_id, action, run))
+
+    def _apply_call(self, action: str, request: dict) -> Callable[[], ApplyOutcome]:
+        session = self._session
+        if action == "undo":
+            return session.undo
+        fit_mode = _field(request, "fit_mode", str)
+        if action == "shuffle":
+            candidates = _paths(request, "candidates")
+            return lambda: session.shuffle(candidates, fit_mode)
+        target = _field(request, "target", str)
+        if action == "random":
+            candidates = _paths(request, "candidates")
+            return lambda: session.random(target, candidates, fit_mode)
+        path = _field(request, "path", str)
+        return lambda: session.apply(target, path, fit_mode)
+
+    def _run_action(
+        self, request_id: str | int, action: str, run: Callable[[], ApplyOutcome]
+    ) -> None:
+        try:
+            outcome = run()
+        except Exception as error:
+            traceback.print_exc()
+            outcome = hyprpaper.rejected(f"{action} failed: {error}")
+        self._emit(
+            {
+                "event": "apply_result",
+                "request_id": request_id,
+                "ok": outcome.ok,
+                "action": action,
+                "summary": outcome.summary("Restored" if action == "undo" else "Assigned"),
+                "per_monitor": [result.to_dict() for result in outcome.results],
+                "active": outcome.after,
+                "undo_depth": self._session.undo_depth,
+                "error": outcome.error_text(),
+                "chosen_path": outcome.chosen_path,
+            }
+        )
+
+
+def main() -> int:
+    # Under -u sys.stdout.buffer is a raw file, whose write() may be partial.
+    stdout = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
+    # Keep stray library prints out of the event stream.
+    sys.stdout = sys.stderr
+    return Helper(sys.stdin.buffer, stdout).run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

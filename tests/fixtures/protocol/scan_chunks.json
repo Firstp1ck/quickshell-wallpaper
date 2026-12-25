@@ -1,0 +1,108 @@
+[
+  {
+    "event": "scan_start",
+    "generation": 3,
+    "folder": "/home/user/Pictures/Wallpapers",
+    "display_dir": "~/Pictures/Wallpapers",
+    "subfolders": true
+  },
+  {
+    "event": "scan_chunk",
+    "generation": 3,
+    "items": [
+      {
+        "path": "/home/user/Pictures/Wallpapers/city lights.png",
+        "display_name": "city lights.png",
+        "rel_path": "city lights.png",
+        "width": 3840,
+        "height": 2160,
+        "size_bytes": 8123456,
+        "mtime_ns": 1766000000123456789,
+        "aspect": 1.7778,
+        "orientation": "landscape",
+        "corrupt": false,
+        "thumb_url": ""
+      },
+      {
+        "path": "/home/user/Pictures/Wallpapers/forest.jpg",
+        "display_name": "forest.jpg",
+        "rel_path": "forest.jpg",
+        "width": 2560,
+        "height": 1440,
+        "size_bytes": 1887436,
+        "mtime_ns": 1765000000000000000,
+        "aspect": 1.7778,
+        "orientation": "landscape",
+        "corrupt": false,
+        "thumb_url": ""
+      },
+      {
+        "path": "/home/user/Pictures/Wallpapers/größe #1.webp",
+        "display_name": "größe #1.webp",
+        "rel_path": "größe #1.webp",
+        "width": 3440,
+        "height": 1440,
+        "size_bytes": 934211,
+        "mtime_ns": 1764000000000000000,
+        "aspect": 2.3889,
+        "orientation": "ultrawide",
+        "corrupt": false,
+        "thumb_url": ""
+      }
+    ]
+  },
+  {
+    "event": "scan_chunk",
+    "generation": 3,
+    "items": [
+      {
+        "path": "/home/user/Pictures/Wallpapers/broken.jpg",
+        "display_name": "broken.jpg",
+        "rel_path": "broken.jpg",
+        "width": 0,
+        "height": 0,
+        "size_bytes": 17,
+        "mtime_ns": 1763000000000000000,
+        "aspect": 0.0,
+        "orientation": "unknown",
+        "corrupt": true,
+        "thumb_url": ""
+      },
+      {
+        "path": "/mnt/photos/tower.jpg",
+        "display_name": "tower.jpg",
+        "rel_path": "linked/tower.jpg",
+        "width": 1440,
+        "height": 2560,
+        "size_bytes": 1200345,
+        "mtime_ns": 1762000000000000000,
+        "aspect": 0.5625,
+        "orientation": "portrait",
+        "corrupt": false,
+        "thumb_url": ""
+      },
+      {
+        "path": "/home/user/Pictures/Wallpapers/tiles/square.bmp",
+        "display_name": "square.bmp",
+        "rel_path": "tiles/square.bmp",
+        "width": 1024,
+        "height": 1024,
+        "size_bytes": 3145782,
+        "mtime_ns": 1761000000000000000,
+        "aspect": 1.0,
+        "orientation": "landscape",
+        "corrupt": false,
+        "thumb_url": ""
+      }
+    ]
+  },
+  {
+    "event": "scan_done",
+    "generation": 3,
+    "folder": "/home/user/Pictures/Wallpapers",
+    "total": 6,
+    "corrupt": 1,
+    "duplicates": 1,
+    "unreadable_dirs": 0
+  }
+]

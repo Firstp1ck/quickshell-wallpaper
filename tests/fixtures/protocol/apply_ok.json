@@ -1,0 +1,26 @@
+{
+  "event": "apply_result",
+  "request_id": "apply-1",
+  "ok": true,
+  "action": "apply",
+  "summary": "Assigned city lights.png to DP-1 (Cover)",
+  "per_monitor": [
+    {
+      "ok": true,
+      "monitor": "DP-1",
+      "status": "confirmed",
+      "requested_path": "/home/user/Pictures/Wallpapers/city lights.png",
+      "observed_path": "/home/user/Pictures/Wallpapers/city lights.png",
+      "fit_mode": "cover",
+      "changed": true,
+      "error": null
+    }
+  ],
+  "active": {
+    "DP-1": "/home/user/Pictures/Wallpapers/city lights.png",
+    "DP-2": "/home/user/Pictures/Wallpapers/city lights.png"
+  },
+  "undo_depth": 1,
+  "error": null,
+  "chosen_path": "/home/user/Pictures/Wallpapers/city lights.png"
+}

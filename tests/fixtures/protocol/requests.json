@@ -1,0 +1,79 @@
+[
+  {
+    "cmd": "init",
+    "id": 1
+  },
+  {
+    "cmd": "open",
+    "id": 2
+  },
+  {
+    "cmd": "refresh",
+    "id": 3
+  },
+  {
+    "cmd": "scan",
+    "generation": 1
+  },
+  {
+    "cmd": "scan",
+    "generation": 3,
+    "folder": "/home/user/Pictures/Wallpapers",
+    "subfolders": true
+  },
+  {
+    "cmd": "prioritize",
+    "generation": 3,
+    "paths": [
+      "/home/user/Pictures/Wallpapers/forest.jpg",
+      "/home/user/Pictures/Wallpapers/city lights.png"
+    ]
+  },
+  {
+    "cmd": "apply",
+    "request_id": "apply-1",
+    "target": "DP-1",
+    "path": "/home/user/Pictures/Wallpapers/city lights.png",
+    "fit_mode": "cover"
+  },
+  {
+    "cmd": "random",
+    "request_id": "random-1",
+    "target": "all",
+    "candidates": [
+      "/home/user/Pictures/Wallpapers/forest.jpg",
+      "/home/user/Pictures/Wallpapers/city lights.png"
+    ],
+    "fit_mode": "tile"
+  },
+  {
+    "cmd": "shuffle",
+    "request_id": "shuffle-1",
+    "candidates": [
+      "/home/user/Pictures/Wallpapers/forest.jpg",
+      "/home/user/Pictures/Wallpapers/city lights.png"
+    ],
+    "fit_mode": "contain"
+  },
+  {
+    "cmd": "undo",
+    "request_id": "undo-1"
+  },
+  {
+    "cmd": "set_prefs",
+    "id": 7,
+    "patch": {
+      "columns": 5,
+      "sort": "mtime",
+      "sort_dir": "desc"
+    }
+  },
+  {
+    "cmd": "toggle_favorite",
+    "id": 8,
+    "path": "/home/user/Pictures/Wallpapers/city lights.png"
+  },
+  {
+    "cmd": "close"
+  }
+]

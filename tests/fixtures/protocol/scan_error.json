@@ -1,0 +1,6 @@
+{
+  "event": "scan_error",
+  "generation": 4,
+  "folder": "/mnt/missing",
+  "error": "Cannot open folder /mnt/missing: No such file or directory"
+}

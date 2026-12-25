@@ -1,0 +1,36 @@
+{
+  "event": "apply_result",
+  "request_id": "apply-2",
+  "ok": false,
+  "action": "apply",
+  "summary": "Assigned größe #1.webp to DP-1 (Contain); DP-2 failed: hyprctl timed out after 1.5s",
+  "per_monitor": [
+    {
+      "ok": true,
+      "monitor": "DP-1",
+      "status": "confirmed",
+      "requested_path": "/home/user/Pictures/Wallpapers/größe #1.webp",
+      "observed_path": "/home/user/Pictures/Wallpapers/größe #1.webp",
+      "fit_mode": "contain",
+      "changed": true,
+      "error": null
+    },
+    {
+      "ok": false,
+      "monitor": "DP-2",
+      "status": "failed",
+      "requested_path": "/home/user/Pictures/Wallpapers/größe #1.webp",
+      "observed_path": "/home/user/Pictures/Wallpapers/city lights.png",
+      "fit_mode": "contain",
+      "changed": false,
+      "error": "hyprctl timed out after 1.5s"
+    }
+  ],
+  "active": {
+    "DP-1": "/home/user/Pictures/Wallpapers/größe #1.webp",
+    "DP-2": "/home/user/Pictures/Wallpapers/city lights.png"
+  },
+  "undo_depth": 2,
+  "error": "DP-2: hyprctl timed out after 1.5s",
+  "chosen_path": "/home/user/Pictures/Wallpapers/größe #1.webp"
+}

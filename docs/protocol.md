@@ -1,0 +1,155 @@
+# Helper wire protocol (version 1)
+
+The picker (`shell.qml` / `App.qml`) starts one resident helper from the repository root and talks to it over stdin and stdout:
+
+```
+python3 -u -B -m backend.helper
+```
+
+- One JSON object per line in each direction. The helper writes ASCII only: other characters are `\u` escaped, and undecodable bytes in file names appear as lone surrogates (`\udcXX`). Send paths back exactly as received.
+- Requests carry `cmd`, events carry `event`. Ignore unknown event names and unknown fields.
+- stdout contains only events. Diagnostics go to stderr.
+- Closing stdin stops the helper. It cancels scans, drops queued work, lets an apply that already started finish within its deadline, and exits 0.
+- The shared examples in `tests/fixtures/protocol/` are validated by `pytest` and loaded by the QML tests.
+
+## Correlation
+
+| Key | Used by | Rule |
+| --- | --- | --- |
+| `generation` | `scan`, `prioritize`, `scan_*`, `thumb_ready` | Integer chosen by the picker. Each `scan` needs a value greater than the previous one, starting at 0 or higher. A new scan cancels the old one. Drop events from any other generation, because one may already be in the pipe. |
+| `request_id` | `apply`, `random`, `shuffle`, `undo`, `apply_result` | String or integer, echoed back. These requests run one after another and are never cancelled by a scan. |
+| `id` | `init`, `open`, `refresh`, `set_prefs`, `toggle_favorite` | Optional string or integer, echoed in the answering `state`, `prefs_updated` or `error`. |
+
+## Paths
+
+`path` is always the canonical path (`realpath`) and the only identity of a wallpaper, in scan items, `active`, `favorites` and thumbnails. `display_name` and `rel_path` are for display and describe the entry as found, for example through a symlink.
+
+## Requests
+
+| `cmd` | Fields | Answer |
+| --- | --- | --- |
+| `init`, `open`, `refresh` | `id?` | `state`. The three are equivalent and re-query monitors and active wallpapers. None starts a scan. |
+| `scan` | `generation`, `folder?`, `subfolders?` | `scan_start`, any number of `scan_chunk`, then `scan_done`; or `scan_error`. Without `folder` the default folder chain is used, without `subfolders` the preference. |
+| `prioritize` | `generation`, `paths` | None. Renders these thumbnails next, in this order. Replaces the previous list. Send only paths that already arrived in a `scan_chunk`. A finished thumbnail whose cache file was evicted is rendered again and answered with another `thumb_ready`; one whose file still exists is not. |
+| `apply` | `request_id`, `target`, `path`, `fit_mode` | `apply_result` |
+| `random` | `request_id`, `target`, `candidates`, `fit_mode` | `apply_result`. One wallpaper for the whole target, avoiding what is already shown when possible. Undecodable candidates are skipped until a usable one is found or the time limit is reached; `error` says which of the two ended an unsuccessful search. |
+| `shuffle` | `request_id`, `candidates`, `fit_mode` | `apply_result`. A different wallpaper per connected monitor while there are enough. Skips undecodable candidates like `random`. If time runs out after at least one was found, those are applied and `summary` says so. |
+| `undo` | `request_id` | `apply_result` |
+| `set_prefs` | `patch`, `id?` | `prefs_updated`, or `error` if any entry is invalid. A patch is applied completely or not at all. |
+| `toggle_favorite` | `path`, `id?` | `prefs_updated` |
+| `close` | none | None. Cancels the current scan and its thumbnails. Once the helper has processed it, no further event of that generation is written, though some may still be in the pipe. State and Undo stay. Start a new scan on the next open. |
+
+- `target` is `"all"` or the exact name of a connected monitor. `"all"` means the monitors connected when the apply runs.
+- `fit_mode` is `"cover"`, `"contain"` or `"tile"`. `"stretch"`, `"fit"` and `"fill"` are rejected because hyprpaper 0.8.5 shows `cover` for them.
+- Default folder chain: `QUICKSHELL_WALLPAPER_DIR`, the `folder` preference, `~/Bilder/02_Bilder/WallPaper`, `~/Pictures/Wallpapers`, `~/Pictures`. The first existing folder wins.
+- After `scan_start` confirms a folder the user chose, store it with `set_prefs {"folder": …}`. This also moves it to the front of `recent_folders`. `scan` itself never changes preferences.
+
+## Events
+
+### `ready`
+
+`protocol_version` (integer). Sent once at startup, before any other event.
+
+### `state`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | string, integer or null | From the request |
+| `monitors` | array | See below. If the query failed, the last known list, with `error` set |
+| `active` | object or null | Monitor name to canonical path; `""` means no wallpaper. Null means hyprpaper could not be queried |
+| `prefs` | object | See Preferences |
+| `folder` | string | Folder a `scan` without `folder` would use |
+| `undo_depth` | integer | Undo is available when greater than 0 |
+| `theme` | object | `scheme`, `source` as in the `theme` event |
+| `warning` | string or null | Non-blocking preferences problem |
+| `error` | string or null | Failed monitor or hyprpaper query, for the banner with `Retry` |
+
+A monitor has `name`, `focused`, `width`, `height`, `scale`, `transform`, `eff_width`, `eff_height` and `aspect`. The `eff_*` values and `aspect` are swapped for odd `transform` values; use them for fit hints. Sizes are physical pixels.
+
+### `scan_start`, `scan_chunk`, `scan_done`, `scan_error`
+
+All carry `generation`.
+
+- `scan_start`: `folder` (absolute), `display_dir` (home shortened to `~`), `subfolders`.
+- `scan_chunk`: `items`, at most 50.
+- `scan_done`: `folder`, `total`, `corrupt`, `duplicates` (skipped files with an already listed canonical path), `unreadable_dirs`.
+- `scan_error`: `folder`, `error`. It normally replaces `scan_start`. If the folder disappears while it is being read, it can follow `scan_start` instead of `scan_done`.
+
+| Item field | Type | Meaning |
+| --- | --- | --- |
+| `path` | string | Canonical path, unique within a generation |
+| `display_name`, `rel_path` | string | File name, and path relative to `folder` |
+| `width`, `height` | integer | Displayed size with EXIF rotation applied; 0 if corrupt |
+| `size_bytes` | integer | |
+| `mtime_ns` | integer | Exceeds JavaScript's exact integer range. Use it for sorting only |
+| `aspect` | number | `width / height`, 4 decimals; 0 if corrupt |
+| `orientation` | string | `"ultrawide"` (aspect ≥ 2.1), `"landscape"` (≥ 1, so square images count as landscape), `"portrait"`, or `"unknown"` if corrupt |
+| `corrupt` | boolean | The header is unreadable. No `thumb_ready` follows |
+| `thumb_url` | string | Always `""` in version 1. `thumb_ready` supplies it. A string, so the `ListModel` role keeps its type |
+
+Only headers are read here. A file with damaged pixel data is not marked `corrupt`; its `thumb_ready` carries an `error`.
+
+### `thumb_ready`
+
+`generation`, `path`, `thumb_url` (percent-encoded `file://` URL, `""` on failure), `error` (string or null). Follows the chunk that contains the item and may arrive after `scan_done`. Thumbnails are 480×270 and cropped to fill. An evicted thumbnail that was rendered again arrives with the same `thumb_url` as before, so the picker has to reload it explicitly.
+
+### `apply_result`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `request_id`, `action` | | From the request |
+| `ok` | boolean | Every attempted monitor is confirmed, and there was at least one |
+| `summary` | string | Ready to display. Says `Assigned` (`Restored` for undo) only for confirmed monitors |
+| `per_monitor` | array | Empty if the request failed before anything was sent |
+| `active` | object or null | As in `state`, read after the action. Always update the badges from it, also when `ok` is false |
+| `undo_depth` | integer | |
+| `error` | string or null | Null exactly when `ok` is true |
+| `chosen_path` | string or null | The wallpaper to highlight. For `shuffle` the one on the focused monitor, for `undo` null |
+
+`per_monitor` entries have `monitor`, `ok`, `status`, `requested_path`, `observed_path`, `fit_mode`, `changed` and `error`. `status` is one of:
+
+- `confirmed`: hyprctl exited 0 and `listactive` shows the requested path. The only status with `ok: true`.
+- `unconfirmed`: the wallpaper changed as requested, but the command failed or timed out.
+- `failed`: anything else.
+- `skipped`: only for undo. The monitor is disconnected, or the earlier file is missing, corrupt or too large; paths are null.
+
+Time limits: 1.5 s per hyprctl call and `max(5.0, 1.5 × monitors + 2.5)` seconds overall, with the last 1.5 s kept for the final query. The monitors are counted before images are decoded and before waiting for the apply lock, so both get the scaled limit; monitors that appear during the wait extend it. Decoding runs in a separate process that is killed when only the last 1.5 s are left. The request then fails with an `error` that names the time limit or the slow file, and nothing is changed. Use the overall limit plus 3 s as the picker's safety timeout.
+
+The apply lock is a file in `XDG_RUNTIME_DIR`. If that is unset or not a directory owned by the user, every apply fails with an `error` saying so.
+
+#### Undo
+
+The stack lives in the helper's memory, holds 50 entries and survives closing the picker. An entry contains each targeted monitor whose `listactive` path changed, also after a partial failure or timeout. Therefore:
+
+- Applying the same wallpaper with another fit mode adds no entry, because `listactive` does not report fit modes.
+- A monitor that ends up without any wallpaper counts as changed, so its earlier one can be restored.
+- A monitor that had no wallpaper before is not recorded, because there is nothing to restore.
+- Wallpapers from before the session are restored with `cover`.
+- After an undo only connected monitors that still show the wrong wallpaper stay on the stack for a retry. Skipped monitors are dropped, also when no monitor is connected at all. If time runs out while the earlier files are checked, the whole entry stays.
+
+### `prefs_updated`
+
+`id`, `prefs`, `warning` (string or null, for example when the config directory is not writable and preferences only live in memory, or when damaged stored values were reset to their defaults). The damaged file is kept as `prefs.json.damaged` at the next save.
+
+### `theme`
+
+`scheme` (`"dark"` or `"light"`) and `source`. `"portal"` means an explicit system preference. `"fallback"` means no preference or no portal; only then may the picker consult `Qt.styleHints`. Sent once at startup and again on portal changes. An unreadable portal value repeats the last valid theme.
+
+### `error`
+
+`code`, `message`, and `cmd`, `id`, `generation`, `request_id` from the request (null if absent or of the wrong type). Codes: `bad_request`, `unknown_command`, `internal`. An apply request with a valid `request_id` always gets an `apply_result` instead, so the applying state can end.
+
+## Preferences
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `folder` | string or null | null |
+| `recent_folders` | up to 8 strings, newest first | `[]` |
+| `subfolders` | boolean | false |
+| `sort` | `name`, `mtime`, `resolution`, `aspect` | `name` |
+| `sort_dir` | `asc`, `desc` | `asc` |
+| `fit_mode` | `cover`, `contain`, `tile` | `cover` |
+| `columns` | 3, 4, 5 | 4 |
+| `favorites` | canonical paths | `[]` |
+
+Active wallpapers are never stored.

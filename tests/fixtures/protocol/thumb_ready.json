@@ -1,0 +1,16 @@
+[
+  {
+    "event": "thumb_ready",
+    "generation": 3,
+    "path": "/home/user/Pictures/Wallpapers/forest.jpg",
+    "thumb_url": "file:///home/user/.cache/quickshell-wallpaper/thumbs/3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f.jpg",
+    "error": null
+  },
+  {
+    "event": "thumb_ready",
+    "generation": 3,
+    "path": "/home/user/Pictures/Wallpapers/city lights.png",
+    "thumb_url": "",
+    "error": "image file is truncated (12 bytes not processed)"
+  }
+]

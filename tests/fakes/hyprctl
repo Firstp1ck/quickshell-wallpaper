@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Fake hyprctl for tests. It never talks to a compositor.
+
+Driven by the JSON file named in FAKE_HYPRCTL_STATE:
+
+    {
+      "monitors": [<hyprctl -j monitors objects>],
+      "active": {"DP-1": "/path"},
+      "behavior": {
+        "monitors":        {"mode": "error"},
+        "listactive":      {"mode": "error", "after": 1},
+        "wallpaper":       {"mode": "noop"},
+        "wallpaper:DP-2":  {"mode": "apply_then_hang", "seconds": 30}
+      }
+    }
+
+Modes: ok, error, hang, noop (exit 0 without applying), clear (exit 0 but the
+monitor ends up without a wallpaper), apply_then_error, apply_then_hang, and
+malformed for the two queries. "after" lets that many calls succeed first; "delay"
+sleeps before answering normally. Every call is appended to
+"<state file>.calls" as a JSON argument array.
+"""
+
+import fcntl
+import json
+import os
+import sys
+import time
+
+FIT_MODES = ("cover", "contain", "tile", "stretch")
+
+
+def fail(message):
+    print(message)
+    sys.exit(1)
+
+
+def main():
+    state_path = os.environ.get("FAKE_HYPRCTL_STATE")
+    if not state_path:
+        print("fake hyprctl: FAKE_HYPRCTL_STATE is not set", file=sys.stderr)
+        sys.exit(97)
+    args = sys.argv[1:]
+    with open(state_path + ".calls", "a", encoding="utf-8") as calls:
+        calls.write(json.dumps(args) + "\n")
+    with open(state_path, encoding="utf-8") as stream:
+        state = json.load(stream)
+
+    if args == ["-j", "monitors"]:
+        mode = begin(state_path, state, "monitors", args)
+        print("{not json" if mode == "malformed" else json.dumps(state["monitors"]))
+    elif args == ["hyprpaper", "listactive"]:
+        if begin(state_path, state, "listactive", args) == "malformed":
+            print("DP-1: {not a path")
+            return
+        for monitor, path in state["active"].items():
+            print(f"{monitor}: {path}")
+    elif len(args) == 3 and args[:2] == ["hyprpaper", "wallpaper"]:
+        set_wallpaper(state_path, state, args)
+    else:
+        print(f"fake hyprctl: unexpected arguments {args}", file=sys.stderr)
+        sys.exit(98)
+
+
+def begin(state_path, state, key, args):
+    """Run the configured failure for this call and return the mode."""
+    behavior = state.get("behavior", {}).get(key, {})
+    time.sleep(behavior.get("delay", 0))
+    mode = behavior.get("mode", "ok")
+    if mode == "ok" or count_calls(state_path, args) <= behavior.get("after", 0):
+        return "ok"
+    if mode == "error":
+        fail(behavior.get("message", "can't send: failed to connect to hyprpaper (is it running?)"))
+    if mode == "hang":
+        time.sleep(behavior.get("seconds", 30))
+    return mode
+
+
+def count_calls(state_path, args):
+    with open(state_path + ".calls", encoding="utf-8") as calls:
+        return sum(json.loads(line) == args for line in calls)
+
+
+def set_wallpaper(state_path, state, args):
+    request = args[2]
+    # Verified on hyprctl 0.57.2: such a request exits 0 and does nothing.
+    if "/instances" in request:
+        return
+    parts = [part.strip() for part in request.split(",")]
+    if len(parts) != 3 or parts[2] not in FIT_MODES:
+        fail("Invalid request")
+    monitor, path, _fit_mode = parts
+    key = f"wallpaper:{monitor}"
+    if key not in state.get("behavior", {}):
+        key = "wallpaper"
+    mode = begin(state_path, state, key, args)
+    if monitor not in [item["name"] for item in state["monitors"]]:
+        fail("failed to set wallpaper: Invalid monitor")
+    path = os.path.realpath(path)
+    if not os.path.isfile(path):
+        fail("failed to set wallpaper: Invalid path")
+    if mode == "noop":
+        return
+    record_active(state_path, monitor, "" if mode == "clear" else path)
+    if mode == "apply_then_error":
+        fail("wire error: connection lost")
+    if mode == "apply_then_hang":
+        time.sleep(state["behavior"][key].get("seconds", 30))
+
+
+def record_active(state_path, monitor, path):
+    with open(state_path + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with open(state_path, encoding="utf-8") as stream:
+            state = json.load(stream)
+        state["active"][monitor] = path
+        with open(state_path + ".new", "w", encoding="utf-8") as stream:
+            json.dump(state, stream)
+        os.replace(state_path + ".new", state_path)
+
+
+main()
