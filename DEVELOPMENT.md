@@ -1,0 +1,129 @@
+# Development guide: quickshell-wallpaper
+
+Contributor guide covering architecture, source layout, wire protocol contracts, failure handling, validation checks and performance benchmarks.
+
+[Back to README](README.md) · [Technical reference](TECHNICAL.md)
+
+## Local development
+
+### Prerequisites
+
+- Arch Linux or compatible Linux host with Hyprland 0.57.x, Quickshell 0.3.x and `hyprpaper 0.8.x`
+- Python 3.10+ with `pytest`, `Pillow` and `PyGObject` (`gi`)
+- Qt 6 tooling: `/usr/lib/qt6/bin/qmllint` (6.x) and `/usr/lib/qt6/bin/qmltestrunner` (note that `/usr/bin/qmllint` and `/usr/bin/qmltestrunner` on `PATH` may be Qt 5 and must not be used)
+- `shellcheck`, `rg` and `lua` (for static and snippet checks)
+
+Run all commands from the repository root (`~/Github/quickshell-wallpaper`). Nothing in local development requires installing files into `~/.local/bin` or editing `~/.config`.
+
+## Source layout
+
+| Path | Responsibility |
+| --- | --- |
+| `backend/hyprpaper.py` | Argument-array `hyprctl` adapter, monitor `transform` swap, `listactive` parser, `flock` apply coordination, scaled deadlines, Random/Shuffle planners |
+| `backend/image_header.py` | Pure-Python PNG/JPEG/WebP/BMP header dimension reader and TIFF EXIF orientation parser (runs before Pillow opens a file) |
+| `backend/raster.py` | Explicit 100 MP pixel cap, full raster decode and killable decoder subprocess (`python3 -m backend.raster`) |
+| `backend/scanner.py` | Directory traversal with `(st_dev, st_ino)` symlink-cycle protection, canonical-path deduplication, chunked streaming and stat-keyed metadata cache |
+| `backend/thumbs.py` | Disk thumbnail cache (`480x270` JPEG, `reducing_gap=3.0`, post-resize EXIF transpose, LRU pruning) and `--worker` subprocess server |
+| `backend/prefs.py` | Atomic UI preferences store (`prefs.json`), `os.fsencode` path checks, non-clobbering `.damaged` backups and unwritable fallback |
+| `backend/theme.py` | Event-driven `Gio.DBus` watcher for `org.freedesktop.portal.Settings.SettingChanged` (`org.freedesktop.appearance` `color-scheme`) |
+| `backend/helper.py` | Resident JSONL RPC server, generation gate, short-lived multi-process thumbnail pool, scan worker, serial apply worker and session Undo stack |
+| `backend/cli.py` | Headless `random` and `apply` entry point sharing `backend/hyprpaper.py` and the cross-process apply lock |
+| `quickshell/wallpaper/Theme.qml` | Sole color, spacing, geometry, typography and motion token owner (atomic dark and light palettes) |
+| `quickshell/wallpaper/App.qml` | Main picker UI, `ListModel` ingestion, keyboard/Peek/scrim state machine, Inspector Strip, ErrorBanner and StatusLine (zero `Quickshell` imports) |
+| `quickshell/wallpaper/shell.qml` | Persistent `ShellRoot`, `IpcHandler`, `Process` helper supervisor and `LazyLoader`-backed `PanelWindow` overlay |
+| `quickshell/wallpaper/size.js`, `grid.js` | Pure screen clamping, column clamping, filtering, sorting and rotated-monitor aspect fit hints |
+| `bin/quickshell-wallpaper` | `flock`-serialized Bash controller (`qs ipc -p <config> call -- wallpaper ...`) |
+| `hypr/wallpaper.lua` | Opt-in Hyprland 0.57 Lua keybind and login-start snippet |
+| `docs/protocol.md`, `docs/design-brief.md`, `docs/gui-workflows.md` | Wire protocol contract, visual/interaction brief and `review-extended` workflow catalog |
+| `tests/fakes/hyprctl`, `tests/fixtures/protocol/` | Isolated fake `hyprctl` binary and shared JSONL protocol fixtures consumed by both Python and QML tests |
+| `tests/python/`, `tests/qml/`, `tests/integration/` | Backend pytest suite, Qt 6 offscreen QML tests and controller/shell/Lua integration tests |
+
+## Architecture and control flow
+
+1. **Single sources of truth:**
+   - `hyprpaper` IPC (`hyprctl hyprpaper listactive` and `wallpaper`) owns active wallpaper assignments (session-only, never persisted to disk).
+   - Hyprland (`hyprctl -j monitors`) owns connected monitors, dimensions and `transform`.
+   - `Theme.qml` owns all palette, spacing and typography literals (verified by a zero-match literal-color scan outside `Theme.qml`).
+2. **Overlay memory lifecycle (`shell.qml`):**
+   - `ShellRoot` stays resident holding `IpcHandler`, the `helper` `Process`, `lastGeneration`, `lastThemeEvent` and `settle()`.
+   - `PanelWindow` and `App.qml` live inside `LazyLoader { active: root.opened }`, explicitly parented to `panel.contentItem` with `surfaceFormat.opaque: false`. Closing unloads delegates and textures while `lastGeneration` increments across reopens and the in-memory Undo stack stays alive inside `backend/helper.py`.
+   - Moving an already open overlay via `open(monitor)` updates `screen` in place; `onVisibleChanged` defers `settle()` with `Qt.callLater` so `ProxyWindowBase::setScreen`'s synchronous hide/reshow does not unload `LazyLoader`.
+3. **Helper concurrency (`backend/helper.py`):**
+   - Main stdin reader thread parses commands immediately, updates `GenerationGate` and routes requests without blocking.
+   - Single `ScanWorker` thread checks cancellation between files and streams 50-item `scan_chunk` batches.
+   - `ThumbnailPool` resolves warm cache hits inline from a directory snapshot (verified with `os.stat` before emitting `thumb_ready`) and dispatches cache misses to up to `min(8, max(2, cpu_count // 2))` short-lived `backend.thumbs --worker` subprocesses reaped after 1.5 s idle or immediately on `close`.
+   - Single serial apply worker executes `apply`, `random`, `shuffle` and `undo` keyed by `request_id` (never cancelled by scan generations).
+   - `ThemeWatcher` thread runs a `GLib.MainLoop` subscribed to portal `SettingChanged` and exits cleanly via `MainLoop.quit()` on stdin EOF.
+4. **Decoupled UI testability:**
+   - Only `shell.qml` imports `Quickshell`. `App.qml` and all controls import only standard Qt 6 QML modules so `/usr/lib/qt6/bin/qmltestrunner` tests the real UI offscreen against `tests/fixtures/protocol/*.json`.
+
+## Interfaces and contracts
+
+The complete newline-delimited JSON protocol between `shell.qml`/`App.qml` and `backend/helper.py` is documented in [docs/protocol.md](docs/protocol.md) and pinned by 14 shared fixtures in `tests/fixtures/protocol/` validated by `tests/python/protocol_schema.py` and loaded by `tests/qml/tst_app.qml`.
+
+`IpcHandler` (`target: "wallpaper"` in `quickshell/wallpaper/shell.qml`) exposes explicitly typed methods required by Quickshell 0.3.x:
+
+```qml
+function toggle(monitor: string): void
+function open(monitor: string): void
+function close(): void
+function refresh(): void
+function state(): string
+function ready(): bool
+function snapshot(): string
+```
+
+## State and failure handling
+
+- **Canonical identity:** Every scanned file, duplicate check, `listactive` lookup, favorite entry, thumbnail cache key and Undo record is keyed by `os.path.realpath(path)` while UI labels preserve the discovered symlink/display path.
+- **Apply deadlines and reconciliation:** Per-call `hyprctl` timeout is `1.5 s`; overall helper budget is `max(5.0, 1.5 * monitor_count + 2.5)` seconds reserving `1.5 s` for final `listactive` reconciliation; UI safety timer is `helper_budget + 3.0 s`. Raster decoding runs in a killable subprocess (`backend/raster.py`) with a kill margin inside the budget. Observed badges always reconcile from final `listactive` (even after timeout or partial failure), while `ok: true` and `Assigned` wording require both exit status 0 and canonical `listactive` match.
+- **Session Undo:** Stores up to 50 entries in helper memory covering only monitors whose observed `listactive` path changed (including `path -> ""`). On `undo`, prior files undergo full path and raster validation; disconnected monitors and unreadable files are reported as `skipped` and dropped, while only still-failed connected monitors remain on top of the stack for retry.
+- **Cache invalidation:** Thumbnail cache keys hash `v1|<canonical_path>|<mtime_ns>|<size>|480x270`. `ScanWorker`'s in-memory metadata cache (cap 4096) keys on `(canonical_path, st_dev, st_ino, st_mtime_ns, st_ctime_ns, st_size)` so atomic replacements with identical size and mtime still invalidate.
+- **Stale responses and Peek safety:** `GenerationGate` serializes generation cancellation (`close` / new `scan`) with stdout publication under one lock so closed generations emit zero trailing events. `App.qml` tracks `activeApplyRequestId`, resets `applying` and `undoDepth` on `helperStopped`, and transfers focus to top-level `peekCatcher` above the disabled card during Peek.
+
+## Security implementation
+
+- **Pre-Pillow header validation:** `backend/image_header.py` parses PNG/JPEG/WebP/BMP dimensions (including `VP8X` declared chunk length validation) before `Image.open()`, preventing Pillow's WebP plugin from allocating huge canvases on crafted headers; `Image.MAX_IMAGE_PIXELS` remains enabled at `100_000_000` inside `backend/raster.py`.
+- **Path and IPC validation:** `backend/hyprpaper.py` rejects `,`, `\n`, `\r`, `\0`, leading/trailing whitespace and `/instances` before calling `hyprctl` via argument arrays with `stdin=subprocess.DEVNULL`.
+- **Lock isolation:** Both `bin/quickshell-wallpaper` and `backend/hyprpaper.py` require an absolute, non-symlink, user-owned `XDG_RUNTIME_DIR` with no group/other write bits (`mode & 0o022 == 0`), create locks with `0600` (`umask 077` / `O_NOFOLLOW`), close fd 9 in spawned children and scope process stop markers by `XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY` and canonical `shell.qml` path.
+
+## Validation
+
+All Python and integration tests isolate `HOME`, `XDG_*` and `PATH` using `tests/fakes/hyprctl` and abort if system `hyprctl` would be resolved. On hosts with `t3-build`, prefix build/test commands with `t3-build`.
+
+```bash
+# Static checks
+shellcheck bin/quickshell-wallpaper
+/usr/lib/qt6/bin/qmllint -I /usr/lib/qt6/qml -I quickshell/wallpaper -W 0 quickshell/wallpaper/*.qml
+! rg -n '#[0-9a-fA-F]{3,8}\b|(rgb|hsl)a?\(|Qt\.(rgba|hsla)\(' quickshell/wallpaper/ --glob '!Theme.qml'
+
+# Qt 6 offscreen QML suite (147 tests)
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software /usr/lib/qt6/bin/qmltestrunner -input tests/qml -import quickshell/wallpaper
+
+# Python backend + CLI/shell/Lua integration suite (272 tests)
+pytest -q tests/python tests/integration
+```
+
+Static and offscreen checks do not prove `wlr-layer-shell` placement, compositor monitor moves, real `hyprpaper` rendering or live portal theme transitions. Those workflows are tracked in [docs/gui-workflows.md](docs/gui-workflows.md) and verified in a disposable Hyprland VM.
+
+### Performance benchmarks (Stage 8 baseline vs final)
+
+Measured on a 32-thread host with a real 109-wallpaper collection (537 MB, PNG/JPG/WebP up to 33 MP, isolated temp XDG cache and fake `hyprctl`) and a disposable Hyprland 0.57.2 / Quickshell 0.3.2 / hyprpaper 0.8.5 VM (`1920x1080`):
+
+| Metric | Baseline (`bdfff3d`) | Final (`0709e9d`) | Improvement |
+| --- | --- | --- | --- |
+| Helper PSS after cold 109 real wallpapers + close | 240.3 MiB (246,027 KB) | 19.3 MiB (19,773 KB) | 12.4x less memory |
+| Real 109 wallpapers, cold all thumbnails | 2,519.8 ms | 1,299.9 ms | 1.94x faster |
+| Real 109 wallpapers, cold first 16 thumbnails | 260.0 ms | 160.0 ms | 1.63x faster |
+| Real 109 wallpapers, warm scan + all thumbs (median of 5) | 5.92 ms | 2.56 ms | 2.31x faster |
+| Real 109 wallpapers, warm first 16 thumbs (median of 5) | 2.17 ms | 1.13 ms | 1.92x faster |
+| Synthetic 500 wallpapers, cold all thumbnails | 2,777.1 ms | 1,420.7 ms | 1.95x faster |
+| Live VM helper PSS after close (13 synthetic wallpapers) | 77.9 MiB (79,722 KB) | 22.7 MiB (23,227 KB) | 3.43x less memory |
+| Live VM warm `toggle` to rows (median of 5) | 59.9 ms | 56.3 ms | 1.06x faster |
+| Live VM idle CPU ticks over 3 s (closed) | 0 qs / 0 helper | 0 qs / 0 helper | Unchanged (zero) |
+
+## Maintenance
+
+- Update [docs/protocol.md](docs/protocol.md), `tests/fixtures/protocol/*.json`, `tests/python/protocol_schema.py` and `tests/qml/tst_app.qml` together whenever changing helper commands or events.
+- Keep `quickshell/wallpaper/App.qml` and its child components free of `Quickshell` imports and color literals so offscreen Qt 6 tests and theme-token isolation keep passing.
+- If a future `hyprpaper` release fixes the upstream `STRETCH -> "fit" -> cover` IPC bug, verify it visually on an asymmetric image before re-enabling `stretch` in `backend/hyprpaper.py` and `quickshell/wallpaper/App.qml`.
