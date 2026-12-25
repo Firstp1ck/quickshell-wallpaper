@@ -205,7 +205,7 @@ Replace Waypaper on Hyprland `0.57.2` with a fast, keyboard-first Quickshell (`0
 
 ### Status ledger
 
-- **Current stage:** Stage 7 (Live GUI exploratory review in dedicated VM — `review-extended`)
+- **Current stage:** Stage 8 (Performance tuning — `performance-boost`, Ambitious speedup with Gemini Neon)
 - **Completed stages:**
   - Stage 1: Intake (read-only inspection + 1-round user intake) — `DONE`
   - Stage 2: Plan and resume file — `DONE`
@@ -213,9 +213,9 @@ Replace Waypaper on Hyprland `0.57.2` with a fast, keyboard-first Quickshell (`0
   - Stage 4: Plan gate (Plan Council Rounds 1–2 + user approval of `scope r3`) — `DONE`
   - Stage 5: Sliced implementation (Slices 1–3) — `DONE`
   - Stage 6: Independent slice reviews (Slices 1–3, 2 rounds each) — `DONE`
+  - Stage 7: Live GUI review (`review-extended` in dedicated VM: Round 1 4 findings fixed & rechecked 4/4 PASS by GPT Sol; Round 2 fresh pass 0 defects PASS by Gemini Neon) — `DONE`
 - **Pending stages:**
-  - Stage 7: Live GUI review (`review-extended` in dedicated VM; no integrated council per `plan only`) — `IN PROGRESS`
-  - Stage 8: Performance tuning (`performance-boost`) — `PENDING`
+  - Stage 8: Performance tuning (`performance-boost` — Ambitious speedup with Gemini Neon) — `IN PROGRESS`
   - Stage 9: Documentation (`project-readme`) — `PENDING`
   - Stage 10: Final report — `PENDING`
 

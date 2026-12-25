@@ -12,6 +12,8 @@
 - Undo a session wallpaper change (`Ctrl+Z` or `Undo` button), including after closing and reopening the picker, and handle disconnected monitors or missing prior files cleanly.
 - Switch wallpaper folders via the folder bar / `Ctrl+L` / Recent dropdown, recover from an invalid folder path or `Esc`-cancelled folder change, and toggle Favorites (`F` or star icon) without applying.
 - Switch system color scheme via XDG portal between dark (`1`) and light (`2`) while the picker is open, updating all semantic surfaces atomically.
+- Adapt layout cleanly on narrow / fractionally scaled monitors (`960×540` and `800×450` logical) with clamped bounds, wrapped controls, and compact orientation dropdown.
+- Recover from a backend helper crash via 3-second automatic reconnect or immediate `Retry` without losing keyboard usability.
 
 ## Workflows tested
 
@@ -24,10 +26,11 @@
 | Session Undo across close/reopen (`Ctrl+Z` / button) and empty-stack disable | PASS |
 | Multi-monitor Refresh, `open <otherMonitor>` search preservation, Random, Shuffle All, disconnect Undo and CLI `random`/`apply` | FIXED |
 | Folder switching (`Ctrl+L`), invalid-folder recovery, Recent folder return and Favorites persistence | FIXED |
+| Live XDG portal dark/light color-scheme switch while picker is open | PASS |
+| Narrow / fractionally scaled monitor layout (`960×540` and `800×450` logical) with compact controls and clamped dropdowns | PASS |
+| Backend helper crash recovery (`pkill -9` -> auto-reconnect and immediate manual `Retry`) | PASS |
 
 ## Potential workflows
 
 - Rapid scroll and viewport thumbnail reprioritization across 100+ wallpapers after disk cache eviction.
-- Narrow / portrait / fractionally scaled monitor layout wrapping (`FolderBar` Recent + Subfolders second row, orientation dropdown, clamped card bounds).
-- Switch system color scheme live via XDG portal dark (`1`) <-> light (`2`) in VM.
-- Reconnecting after a backend helper crash (`helperStopped` -> automatic restart / manual Retry after 3 crashes).
+- Three consecutive helper crashes before `ready` triggering the manual-only `helperGivenUp` state.
