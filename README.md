@@ -6,6 +6,8 @@ Wallpapers apply for the current session. The picker leaves `hyprpaper.conf` alo
 
 **[Quick start](#quick-start)** · [General usage](#general-usage) · [Technical reference](TECHNICAL.md) · [Development guide](DEVELOPMENT.md) · [MIT license](LICENSE)
 
+![Quickshell wallpaper picker in dark mode with eight illustrated wallpapers and badges for two monitors](docs/images/wallpaper-picker.png)
+
 ## Supported platforms
 
 | Environment | Compatibility |
