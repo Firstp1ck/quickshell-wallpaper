@@ -205,7 +205,7 @@ Replace Waypaper on Hyprland `0.57.2` with a fast, keyboard-first Quickshell (`0
 
 ### Status ledger
 
-- **Current stage:** Stage 5 (Slice 2 implementation — Claude Opus)
+- **Current stage:** Stage 5 (Slice 3 implementation — Claude Opus)
 - **Completed stages:**
   - Stage 1: Intake (read-only inspection + 1-round user intake) — `DONE`
   - Stage 2: Plan and resume file — `DONE`
@@ -224,8 +224,8 @@ Replace Waypaper on Hyprland `0.57.2` with a fast, keyboard-first Quickshell (`0
 | Slice | Scope | Worker | Reviewer | Round | Focused checks | Status |
 | --- | --- | --- | --- | --- | --- | --- |
 | Slice 1 | `docs/protocol.md`, `tests/fixtures/protocol/`, `tests/fakes/hyprctl`, `backend/` (`hyprpaper.py`, `image_header.py`, `raster.py`, `scanner.py`, `thumbs.py`, `prefs.py`, `theme.py`, `helper.py`, `cli.py`) + `tests/python/` | Claude Opus | GPT Sol | 2 | `t3-build pytest -q tests/python` (215 passed across R1+R2 fixes) | `DONE` |
-| Slice 2 | `quickshell/wallpaper/` (`Theme.qml`, shared controls, `App.qml`, grid/inspector/bars/Peek/Undo, `size.js`, `grid.js`) + `tests/qml/` | Claude Opus | GPT Sol | 0 | `/usr/lib/qt6/bin/qmllint -I /usr/lib/qt6/qml -W 0`, literal-color scan, `/usr/lib/qt6/bin/qmltestrunner` against shared fixtures | `IN PROGRESS` |
-| Slice 3 | `quickshell/wallpaper/shell.qml`, `bin/quickshell-wallpaper`, `hypr/wallpaper.lua` + CLI/IPC integration tests | Claude Opus | Gemini Neon | 0 | `/usr/lib/qt6/bin/qmllint -I /usr/lib/qt6/qml -W 0`, `shellcheck`, CLI/IPC tests against fake `hyprctl` | `PENDING` |
+| Slice 2 | `quickshell/wallpaper/` (`Theme.qml`, shared controls, `App.qml`, grid/inspector/bars/Peek/Undo, `size.js`, `grid.js`) + `tests/qml/` | Claude Opus | GPT Sol | 2 | `qmllint -W 0` clean, 0 color literals, `qmltestrunner` 140 passed | `DONE` |
+| Slice 3 | `quickshell/wallpaper/shell.qml`, `bin/quickshell-wallpaper`, `hypr/wallpaper.lua` + CLI/IPC integration tests | Claude Opus | Gemini Neon | 0 | `/usr/lib/qt6/bin/qmllint -I /usr/lib/qt6/qml -W 0`, `shellcheck`, CLI/IPC tests against fake `hyprctl` | `IN PROGRESS` |
 
 #### Open findings
 
