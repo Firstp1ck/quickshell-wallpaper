@@ -1,49 +1,37 @@
 # Design Brief: `quickshell-wallpaper`
 
-Produced per `desktop-visual-design` (including `references/quickshell-plugin-styling.md`) and `frontend-design` (including `references/expected-behavior.md`). Revised for `scope r3` after Plan Council Rounds 1–2.
+Design reference for the picker's palette, layout and interaction states.
 
 ---
 
-## 1. Visual Design System & Token Ownership (`desktop-visual-design`)
-
-### Authoritative design sources (inspected live)
-
-All four requested reference surfaces share one coherent token system on this desktop:
-1. **Waybar:** `~/.config/waybar/style.css` (`@primary #96d8ff`, `@text #cdd6f4`, `@muted #a6adc8`, `@warning #f9e2af`, `@critical #ff7b92`, `#a6e3a1` session/success, `#11111b` tooltip/menu surface, `JetBrainsMono Nerd Font`, `border-radius: 10px`).
-2. **Music:** `~/Github/quickshell-music/quickshell/music/Player.qml` (`surface #11111b`, `primary #96d8ff`, `ink #cdd6f4`, `muted #a6adc8`, `warning #f9e2af`, `hover #122646`, `selection alpha(primary, 0.12)`, `line alpha(primary, 0.22)`, `radius: 10`, `unit: 6`).
-3. **Keybinds:** `~/Github/omarchy-keybindings/Commons/Color.qml`, `Commons/Style.qml`, `Ui/{Button,Dropdown,TextField}.qml`, `Keybindings.qml` (same palette + `scrim: "#99000000"`, `bar: 3`, `control: 32`, `field: 34`, `inset: 16`, `gap: 10`, `cornerRadius: 6`, `frameRadius: 10`).
-4. **Calendar:** `~/Github/quickshell-calendar/quickshell/calendar/Theme.qml`, `ActionButton.qml`, `Choice.qml`, `Entry.qml` (same palette + `disabled: Qt.alpha(muted, 0.5)`, `grid: Qt.alpha(primary, 0.1)`, type scale `heading: 17`, `body: 14`, `button: 13`, `small: 12`, `tiny: 11`).
-
-**Fallback profile status:** Not used. All values come directly from the user's first-party desktop surfaces above.
-
-### Token-to-owner table
+## 1. Palette and typography
 
 **Single owner rule:** `quickshell/wallpaper/Theme.qml` is the **only** file allowed to contain color literals (`#...`, `rgba(...)`, `Qt.rgba(...)`). Every other QML component reads semantic properties from `Theme` and must pass the literal-color scan with zero hits outside `Theme.qml`.
 
-| Semantic Token (`Theme.*`) | Dark Value (Default — Matches Desktop) | Light Value (Portal `color-scheme == 2`) | Owner & Source | Role |
-| --- | --- | --- | --- | --- |
-| `surface` | `#11111b` | `#eff1f5` | `Theme.qml` (Calendar/Music/Keybinds/Waybar) | Primary opaque card/panel background |
-| `surfaceRaised` | `#181825` | `#e6e9ef` | `Theme.qml` (derived surface step) | Thumbnail placeholder, inspector strip, dropdown popup |
-| `primary` | `#96d8ff` | `#0468a8` | `Theme.qml` (Waybar `@primary` / Calendar/Music/Keybinds) | Outer frame border, active selection, focus ring, progress/active badge |
-| `ink` | `#cdd6f4` | `#1e2030` | `Theme.qml` (Waybar `@text` / Calendar/Music/Keybinds) | Primary foreground text & icons |
-| `muted` | `#a6adc8` | `#5c6378` | `Theme.qml` (Waybar `@muted` / Calendar/Music/Keybinds) | Secondary metadata, hints, placeholder text |
-| `warning` | `#f9e2af` | `#b86b00` | `Theme.qml` (Waybar `@warning` / Calendar/Music/Keybinds) | Favorites star, aspect/resolution advisory, non-fatal warnings |
-| `error` | `#ff7b92` | `#c81e3f` | `Theme.qml` (Waybar `@critical` / Calendar/Keybinds) | IPC/folder errors, invalid path, broken image, urgent status |
-| `success` | `#a6e3a1` | `#247a37` | `Theme.qml` (Waybar `#custom-chatgpt-wake.session`) | Confirmed assignment / active monitor indicator |
-| `hover` | `#122646` | `#d8e8f8` | `Theme.qml` (Calendar/Music/Keybinds) | Interactive pointer hover & keyboard cursor highlight |
-| `selection` | `Qt.alpha(primary, 0.12)` | `Qt.alpha(primary, 0.14)` | `Theme.qml` (Calendar/Music/Keybinds) | Selected toggle/tab/tile background |
-| `pressed` | `Qt.alpha(primary, 0.22)` | `Qt.alpha(primary, 0.24)` | `Theme.qml` (Calendar `line` / Keybinds `pressedFill`) | Active pointer/key press fill |
-| `line` | `Qt.alpha(primary, 0.22)` | `Qt.alpha(primary, 0.28)` | `Theme.qml` (Calendar/Music/Keybinds) | Subtle dividers, outlined button borders, inactive field borders |
-| `disabled` | `Qt.alpha(muted, 0.55)` | `Qt.alpha(muted, 0.55)` | `Theme.qml` (Calendar; rendered at `opacity: 1.0`, never stacked with opacity) | Disabled labels, icons, and borders |
-| `scrim` | `#73000000` | `#59000000` | `Theme.qml` (drops to transparent in Peek) | Backdrop behind centered overlay card |
-| `badgeBackdrop` | `#cc11111b` | `#d9eff1f5` | `Theme.qml` | High-contrast pill behind text badges overlaid on thumbnails & Peek pill |
-| `face` | `JetBrainsMono Nerd Font` (fallback `monospace`) | Same | `Theme.qml` (Keybinds `Style.qml` check) | Monospace font family across all text |
+| Property (`Theme.*`) | Dark (default) | Light (portal `color-scheme == 2`) | Role |
+| --- | --- | --- | --- |
+| `surface` | `#11111b` | `#eff1f5` | Primary opaque card/panel background |
+| `surfaceRaised` | `#181825` | `#e6e9ef` | Thumbnail placeholder, inspector strip, dropdown popup |
+| `primary` | `#96d8ff` | `#0468a8` | Outer frame border, active selection, focus ring, progress/active badge |
+| `ink` | `#cdd6f4` | `#1e2030` | Primary foreground text & icons |
+| `muted` | `#a6adc8` | `#5c6378` | Secondary metadata, hints, placeholder text |
+| `warning` | `#f9e2af` | `#b86b00` | Favorites star, aspect/resolution advisory, non-fatal warnings |
+| `error` | `#ff7b92` | `#c81e3f` | IPC/folder errors, invalid path, broken image, urgent status |
+| `success` | `#a6e3a1` | `#247a37` | Confirmed assignment / active monitor indicator |
+| `hover` | `#122646` | `#d8e8f8` | Interactive pointer hover & keyboard cursor highlight |
+| `selection` | `Qt.alpha(primary, 0.12)` | `Qt.alpha(primary, 0.14)` | Selected toggle/tab/tile background |
+| `pressed` | `Qt.alpha(primary, 0.22)` | `Qt.alpha(primary, 0.24)` | Active pointer/key press fill |
+| `line` | `Qt.alpha(primary, 0.22)` | `Qt.alpha(primary, 0.28)` | Subtle dividers, outlined button borders, inactive field borders |
+| `disabled` | `Qt.alpha(muted, 0.55)` | `Qt.alpha(muted, 0.55)` | Disabled labels, icons, and borders |
+| `scrim` | `#73000000` | `#59000000` | Backdrop behind centered overlay card |
+| `badgeBackdrop` | `#cc11111b` | `#d9eff1f5` | High-contrast pill behind text badges overlaid on thumbnails & Peek pill |
+| `face` | `JetBrainsMono Nerd Font` (fallback `monospace`) | Same | Monospace font family across all text |
 
 ### Color scheme switching (live, event-driven, atomic)
 
 - **Detection priority:**
-  1. XDG Desktop Portal `org.freedesktop.appearance` `color-scheme` read and monitored via `Gio.DBus` (`org.freedesktop.portal.Settings.SettingChanged` signal, zero polling) in `backend/theme.py` (`1` = dark, `2` = light, `0`/error = no preference -> dark desktop default).
-  2. Fallback via `Qt.styleHints.colorScheme` ONLY when portal reports `0` (no preference) and toolkit explicitly reports `Qt.ColorScheme.Light`; never forces light when preference is unknown.
+  1. `backend/theme.py` reads and monitors the XDG Desktop Portal `org.freedesktop.appearance` `color-scheme` through `Gio.DBus`. It uses `SettingChanged` signals to follow explicit preferences (`1` for dark, `2` for light).
+  2. Without an explicit portal preference, `Theme.qml` reads `Application.styleHints.colorScheme`. The picker uses dark if Qt gives no preference.
 - **Atomic swap:** `Theme.qml` computes a single `readonly property bool dark` boolean and derives all palette roles declaratively from it, switching all tokens in one binding pass with no mixed old/new colors. Failed or malformed portal events retain the last valid theme.
 
 ### Geometry, spacing, and typography scale
@@ -76,7 +64,7 @@ Hierarchy uses the outer `1px` primary frame and `1px` `Theme.line` horizontal d
   - `LazyLoader { active: root.opened }` instantiates the `PanelWindow` (`WlrLayershell.layer: WlrLayer.Overlay`, `WlrKeyboardFocus.Exclusive`, `anchors { top: true; bottom: true; left: true; right: true }`, `exclusionMode: ExclusionMode.Ignore`, `color: "transparent"`, `surfaceFormat.opaque: false` so the translucent scrim and rounded `10px` card frame composite cleanly; one scoped `// qmllint disable uncreatable-type` permitted on `LazyLoader { PanelWindow {} }` for Qt 6 `qmllint -W 0`).
   - `screen` is assigned before `active = true` (and reassigned in place on `open(monitor)` while already open so search/filter state is preserved). `onVisibleChanged: if (!visible) Qt.callLater(root.settle)` rechecks `!panel.visible` so `ProxyWindowBase::setScreen`'s synchronous hide/reshow never tears down `LazyLoader`.
   - Root overlay `Item` is explicitly parented to `panel.contentItem` (`parent: panel.contentItem; anchors.fill: parent`).
-  - Tile `Image` items set `asynchronous: true`, `cache: false`, and fixed `sourceSize: Qt.size(480, 270)` and bind strictly to the cached thumbnail URL (never to raw full-resolution wallpapers). Closing the picker deactivates `LazyLoader`, releasing `GridView` delegates and tile textures (measured in Stage 8 rather than assumed).
+  - Tile `Image` items set `asynchronous: true`, `cache: false`, and fixed `sourceSize: Qt.size(480, 270)` and bind strictly to the cached thumbnail URL (never to raw full-resolution wallpapers). Closing the picker deactivates `LazyLoader`, releasing `GridView` delegates and tile textures (see the [memory benchmarks](../DEVELOPMENT.md#thumbnail-and-memory-benchmarks)).
 
 ---
 
@@ -84,7 +72,7 @@ Hierarchy uses the outer `1px` primary frame and `1px` `Theme.line` horizontal d
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│ Wallpapers   [~/Bilder/02_Bilder/WallPaper ▾] [Subfolders]   [Peek] [↻] [✕] │  Header Bar
+│ Wallpapers   [~/Pictures/Wallpapers ▾]       [Subfolders]   [Peek] [↻] [✕] │  Header Bar
 ├──────────────────────────────────────────────────────────────────────────────┤
 │ [🔍 Search wallpapers…        ]  Target: [All|DP-1|DP-2]  Fit: [Cover ▾]     │  Control Row 1
 │ [All][★ Fav][Land][Port][Ultra]  Sort: [Name ▾][↑↓]  Cols: [3|4|5] [Rnd][⇄] │  Control Row 2
@@ -96,7 +84,7 @@ Hierarchy uses the outer `1px` primary frame and `1px` `Theme.line` horizontal d
 │  └─────────────┘  └─────────────┘  └─────────────┘  └─────────────┘         │
 │  ...                                                                         │
 ├──────────────────────────────────────────────────────────────────────────────┤
-│ wallhaven-gpl8d3.jpg · 2560×1440 (16:9 · Matches DP-1) · 1.8 MB  [Undo][Apply]│ Inspector Strip
+│ mountain-pass.jpg · 2560×1440 (16:9 · Matches DP-1) · 1.8 MB  [Undo][Apply]│ Inspector Strip
 │ Ready · 109 wallpapers · Enter apply · Space/P peek · / search · Esc close   │  Status Line
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -108,7 +96,7 @@ Hierarchy uses the outer `1px` primary frame and `1px` `Theme.line` horizontal d
 
 ---
 
-## 3. Interaction Contract & Expected Behavior (`frontend-design`)
+## 3. Interaction contract
 
 ### Click & pointer model
 - **Single-click on tile:** Highlights the tile (`currentIndex`) and updates Inspector Strip.

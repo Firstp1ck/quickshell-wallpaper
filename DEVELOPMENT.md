@@ -8,12 +8,12 @@ Contributor guide covering architecture, source layout, wire protocol contracts,
 
 ### Prerequisites
 
-- Arch Linux or compatible Linux host with Hyprland 0.57.x, Quickshell 0.3.x and `hyprpaper 0.8.x`
-- Python 3.10+ with `pytest`, `Pillow` and `PyGObject` (`gi`)
-- Qt 6 tooling: `/usr/lib/qt6/bin/qmllint` (6.x) and `/usr/lib/qt6/bin/qmltestrunner` (note that `/usr/bin/qmllint` and `/usr/bin/qmltestrunner` on `PATH` may be Qt 5 and must not be used)
-- `shellcheck`, `rg` and `lua` (for static and snippet checks)
+- Linux with Python 3.10+, pytest and Pillow. The portal integration tests also need PyGObject (`gi`) and `dbus-daemon`.
+- Qt 6 Declarative with `/usr/lib/qt6/bin/qmllint` and `/usr/lib/qt6/bin/qmltestrunner` on Arch Linux. Use Qt 6 tools if your distribution also provides Qt 5.
+- `shellcheck`, `rg` and `lua` for static checks and Lua snippet tests.
+- Quickshell 0.3.x for linting `shell.qml` with the real Quickshell modules. Hyprland 0.57.x and hyprpaper 0.8.x are needed for [live desktop verification](docs/gui-workflows.md).
 
-Run all commands from the repository root (`~/Github/quickshell-wallpaper`). Nothing in local development requires installing files into `~/.local/bin` or editing `~/.config`.
+Run the checks from the repository root. They use the checkout directly and need no changes to `~/.local/bin` or `~/.config`.
 
 ## Source layout
 
@@ -34,7 +34,7 @@ Run all commands from the repository root (`~/Github/quickshell-wallpaper`). Not
 | `quickshell/wallpaper/size.js`, `grid.js` | Pure screen clamping, column clamping, filtering, sorting and rotated-monitor aspect fit hints |
 | `bin/quickshell-wallpaper` | `flock`-serialized Bash controller (`qs ipc -p <config> call -- wallpaper ...`) |
 | `hypr/wallpaper.lua` | Opt-in Hyprland 0.57 Lua keybind and login-start snippet |
-| `docs/protocol.md`, `docs/design-brief.md`, `docs/gui-workflows.md` | Wire protocol contract, visual/interaction brief and `review-extended` workflow catalog |
+| `docs/protocol.md`, `docs/design-brief.md`, `docs/gui-workflows.md` | Wire protocol contract, UI design brief and manual verification checklist |
 | `tests/fakes/hyprctl`, `tests/fixtures/protocol/` | Isolated fake `hyprctl` binary and shared JSONL protocol fixtures consumed by both Python and QML tests |
 | `tests/python/`, `tests/qml/`, `tests/integration/` | Backend pytest suite, Qt 6 offscreen QML tests and controller/shell/Lua integration tests |
 
@@ -97,16 +97,16 @@ shellcheck bin/quickshell-wallpaper
 /usr/lib/qt6/bin/qmllint -I /usr/lib/qt6/qml -I quickshell/wallpaper -W 0 quickshell/wallpaper/*.qml
 ! rg -n '#[0-9a-fA-F]{3,8}\b|(rgb|hsl)a?\(|Qt\.(rgba|hsla)\(' quickshell/wallpaper/ --glob '!Theme.qml'
 
-# Qt 6 offscreen QML suite (147 tests)
+# Qt 6 offscreen QML suite
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software /usr/lib/qt6/bin/qmltestrunner -input tests/qml -import quickshell/wallpaper
 
-# Python backend + CLI/shell/Lua integration suite (272 tests)
+# Python backend and CLI, shell and Lua integration suite
 pytest -q tests/python tests/integration
 ```
 
 Static and offscreen checks do not prove `wlr-layer-shell` placement, compositor monitor moves, real `hyprpaper` rendering or live portal theme transitions. Those workflows are tracked in [docs/gui-workflows.md](docs/gui-workflows.md) and verified in a disposable Hyprland VM.
 
-### Performance benchmarks (Stage 8 baseline vs final)
+### Thumbnail and memory benchmarks
 
 Measured on a 32-thread host with a real 109-wallpaper collection (537 MB, PNG/JPG/WebP up to 33 MP, isolated temp XDG cache and fake `hyprctl`) and a disposable Hyprland 0.57.2 / Quickshell 0.3.2 / hyprpaper 0.8.5 VM (`1920x1080`):
 

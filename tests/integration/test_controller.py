@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -49,10 +50,12 @@ class Desk:
         for name in TOOLS:
             (base / "tools" / name).symlink_to(shutil.which(name))
         shell = shutil.which("bash")
-        executable(base / "tools" / "python3", f'#!{shell}\nexec {sys.executable} "$@"\n')
+        python = shlex.quote(sys.executable)
+        executable(base / "tools" / "python3", f'#!{shell}\nexec {python} "$@"\n')
         (base / "tools" / "hyprctl").symlink_to(ROOT / "tests" / "fakes" / "hyprctl")
         # Not called qs, so that a call which ignores QS_BIN fails.
-        self.qs = executable(base / "fake-qs", f'#!{shell}\nexec {sys.executable} -B {HERE / "fake_qs.py"} "$@"\n')
+        fake_qs = shlex.quote(str(HERE / "fake_qs.py"))
+        self.qs = executable(base / "fake-qs", f'#!{shell}\nexec {python} -B {fake_qs} "$@"\n')
         self.hyprctl = base / "hyprctl.json"
         self.hyprctl.write_text(json.dumps({
             "monitors": [{"name": name, "focused": name == "DP-1", "width": 1920, "height": 1080, "scale": 1.0,

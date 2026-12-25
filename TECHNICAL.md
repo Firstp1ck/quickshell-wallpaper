@@ -13,7 +13,7 @@ This reference covers day-to-day CLI automation, environment variables, preferen
 | Hyprland | 0.57.x (verified on 0.57.2 with Lua config) |
 | Quickshell | 0.3.x (verified on 0.3.2 using `wlr-layer-shell` overlay) |
 | hyprpaper | 0.8.x with `ipc = true` (verified on 0.8.5) |
-| Python runtime | Python 3.10+ with `Pillow` and `PyGObject` (`gi`) |
+| Python runtime | Python 3.10+ with Pillow. PyGObject (`gi`) is optional for live theme switching. |
 | Shell utilities | `bash`, `flock`, `readlink`, `stat`, `timeout`, `grep` |
 | Image formats | `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp` (raster images up to 100 megapixels) |
 | Unsupported | `.svg` vectors, animated GIF/video wallpapers, `swww`/`swaybg`/`mpvpaper`, persistent wallpaper restore across reboots, `stretch` fit mode on `hyprpaper 0.8.5` |
@@ -25,16 +25,17 @@ This reference covers day-to-day CLI automation, environment variables, preferen
 [hypr/wallpaper.lua](hypr/wallpaper.lua) reads an optional global table `_G.QUICKSHELL_WALLPAPER` before registering the toggle keybind and login start hook:
 
 ```lua
+local checkout = os.getenv("HOME") .. "/src/quickshell-wallpaper"
 _G.QUICKSHELL_WALLPAPER = {
     keys = "SUPER + ALT + W",
-    repository = os.getenv("HOME") .. "/Github/quickshell-wallpaper",
+    repository = checkout,
 }
-dofile(_G.QUICKSHELL_WALLPAPER.repository .. "/hypr/wallpaper.lua")
+dofile(checkout .. "/hypr/wallpaper.lua")
 ```
 
-- `keys`: Hyprland key combination string. Defaults to `"SUPER + SHIFT + ALT + W"`. Remove any older `waypaper` binding on the same combination before reusing it, because Hyprland triggers every binding on a combo.
-- `repository`: absolute checkout path. Defaults to the directory containing `hypr/wallpaper.lua`.
-- The snippet queries `hl.get_monitor_at_cursor()` on each keypress so the picker opens on the display under the pointer. It does not add a `dim_around` layer rule, because the picker draws its own backdrop scrim that fades out during Peek mode.
+Set `checkout` to the absolute path of your copy. `keys` defaults to `"SUPER + SHIFT + ALT + W"`. Remove any other binding on the same combination before reusing it, because Hyprland triggers every matching binding. The optional `repository` field overrides the checkout inferred from the location of `hypr/wallpaper.lua`.
+
+The snippet queries `hl.get_monitor_at_cursor()` on each keypress so the picker opens on the display under the pointer. The picker draws its own backdrop so it can fade out during Peek mode.
 
 Confirm the setup by checking daemon status after login or running `quickshell-wallpaper status` (prints `running` with exit code `0`, or `stopped` with exit code `1`).
 
@@ -82,6 +83,7 @@ Single-letter grid shortcuts require no modifier keys and never fire while a tex
 | Variable | Default | Required | Purpose |
 | --- | --- | --- | --- |
 | `XDG_RUNTIME_DIR` | Session default | Yes | User-owned private directory (`0700`, non-symlink) holding the controller and apply lock files |
+| `QS_BIN` | `qs` | No | Quickshell executable used by the controller |
 | `QUICKSHELL_WALLPAPER_DIR` | Unset | No | Overrides the initial wallpaper folder ahead of saved preferences and default folders |
 | `QUICKSHELL_REDUCED_MOTION` | Unset | No | Set to `1` to disable fade animations in the overlay and Peek mode |
 | `XDG_CONFIG_HOME` | `~/.config` | No | Base directory for `quickshell-wallpaper/prefs.json` |
@@ -132,7 +134,7 @@ If `prefs.json` is damaged on disk, the picker falls back to defaults with a sta
 
 | Symptom or limitation | Explanation | Safe next step |
 | --- | --- | --- |
-| `hyprpaper IPC error: cannot connect to hyprpaper (is it running?)` | `hyprpaper` is not running or `ipc = true` is missing from `~/.config/hypr/hyprpaper.conf`. | Start `hyprpaper` (verify `ipc = true`), then click **Retry** in the error banner. |
+| `hyprpaper IPC error: cannot connect to hyprpaper (is it running?)` | hyprpaper is stopped or its IPC is disabled. | Start hyprpaper with IPC enabled, then click **Retry** in the error banner. |
 | `stretch` fit mode is rejected | `hyprpaper 0.8.5` translates `hyprctl`'s `STRETCH` enum to `"fit"`, which its renderer falls back to `cover`. | Use `cover`, `contain` or `tile`. |
 | Wallpaper path rejected for comma, whitespace or `/instances` | `hyprctl hyprpaper wallpaper` splits its argument on `,`, trims whitespace and misroutes `/instances`. | Rename the file or directory without commas, leading/trailing spaces or `/instances`, or pick another file. |
 | `Cannot apply <file>: image header is unreadable` or image exceeds 100 megapixels | Raster files are checked for a 100 MP cap and fully decoded before `hyprpaper` is called so corrupt files do not produce a black screen. | Repair or replace the image, then click **Retry** in the banner. |

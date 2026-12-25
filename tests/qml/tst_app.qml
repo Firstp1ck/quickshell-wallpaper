@@ -233,6 +233,7 @@ TestCase {
         compare(stage.last("prioritize").generation, app.generation)
     }
     function test_live_theme() {
+        app.theme.systemSchemeOverride = Qt.ColorScheme.Unknown
         app.show()
         verify(app.theme.dark)
         app.receive(stage.fixture("theme_light"))

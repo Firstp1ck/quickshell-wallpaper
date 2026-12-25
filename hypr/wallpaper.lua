@@ -1,6 +1,5 @@
 -- Quickshell wallpaper picker: key binding and login start for Hyprland 0.57 (Lua configuration).
--- Nothing loads this file by itself. To use it, add this to hyprland.lua, with the path of the checkout:
--- dofile(os.getenv("HOME") .. "/Github/quickshell-wallpaper/hypr/wallpaper.lua")
+-- Load this snippet from hyprland.lua using its absolute path. See the quick start in README.md.
 
 -- A configuration changes the defaults below with a global table it sets before it loads this file:
 -- QUICKSHELL_WALLPAPER = { keys = "SUPER + CTRL + W" }
@@ -15,8 +14,7 @@ local repository = chosen.repository or own_checkout()
 if not repository then
 	error("load hypr/wallpaper.lua by its absolute path, or set QUICKSHELL_WALLPAPER.repository")
 end
--- A free combination for the trial. Set keys to your preferred binding (for example "SUPER + CTRL + W"
--- once the Waypaper binding is removed): Hyprland runs every binding of a combination, so both would open.
+-- Hyprland runs every matching binding. Remove an existing binding before reusing its shortcut.
 local keys = chosen.keys or "SUPER + SHIFT + ALT + W"
 
 -- One word for the shell, whatever the text holds.

@@ -1,10 +1,10 @@
 # quickshell-wallpaper
 
-A keyboard-first wallpaper picker for Hyprland built with Quickshell and hyprpaper, designed to replace Waypaper with fast browsing, per-monitor targeting, Peek mode and session undo.
+A keyboard-first wallpaper picker for Hyprland. Browse and filter thumbnails in Quickshell, apply wallpapers per monitor through hyprpaper, and use Peek to see the desktop or Undo to revert a change.
 
-> **Session-only wallpaper state**: `quickshell-wallpaper` applies wallpapers through `hyprpaper` IPC and never writes `~/.config/hypr/hyprpaper.conf` or restores wallpapers after a reboot. Because `hyprpaper 0.8.5` maps IPC `stretch` requests back to `cover`, only `Cover`, `Contain` and `Tile` are offered.
+Wallpapers apply for the current session. The picker leaves `hyprpaper.conf` alone, so hyprpaper uses its own configuration at the next login.
 
-**[Quick start](#quick-start)** · [General usage](#general-usage) · [Technical reference](TECHNICAL.md) · [Development guide](DEVELOPMENT.md)
+**[Quick start](#quick-start)** · [General usage](#general-usage) · [Technical reference](TECHNICAL.md) · [Development guide](DEVELOPMENT.md) · [MIT license](LICENSE)
 
 ## Supported platforms
 
@@ -13,65 +13,73 @@ A keyboard-first wallpaper picker for Hyprland built with Quickshell and hyprpap
 | Compositor | Hyprland 0.57.x (tested on 0.57.2) |
 | Shell runtime | Quickshell 0.3.x (tested on 0.3.2) |
 | Wallpaper daemon | hyprpaper 0.8.x with `ipc = true` (tested on 0.8.5) |
-| Helper runtime | Python 3.10+ with Pillow and PyGObject (`gi`), plus `bash` and `flock` |
+| Helper runtime | Python 3.10+ with Pillow, plus Bash, GNU coreutils, `grep` and `flock` |
+| Live theme switching | Optional PyGObject (`gi`) and an XDG Desktop Portal that provides the system color scheme |
 
 ## Quick start
 
 ### Run from the repository
 
-Make sure `hyprpaper` is running with `ipc = true` in `~/.config/hypr/hyprpaper.conf`, and that `quickshell`, `hyprctl`, `python3`, `python-pillow` and `python-gobject` are installed. Nothing in `~/.config/hypr` is modified automatically.
+On Arch Linux, the runtime packages are `hyprland` (for `hyprctl`), `quickshell` (for `qs`), `hyprpaper` and `python-pillow`. Install `python-gobject` if you want the picker to follow your system theme.
 
-Start the background daemon and open the picker on the active monitor:
+From a terminal in Hyprland, check that [hyprpaper IPC](https://wiki.hypr.land/0.56.0/hypr-ecosystem/hyprpaper/#ipc) answers. If it cannot connect, make sure hyprpaper is running and IPC is enabled in `~/.config/hypr/hyprpaper.conf`.
 
 ```bash
-~/Github/quickshell-wallpaper/bin/quickshell-wallpaper start
-~/Github/quickshell-wallpaper/bin/quickshell-wallpaper toggle
+hyprctl hyprpaper listactive
 ```
 
-To make the command available on your `PATH`, add a symlink:
+Download or clone the repository, open a terminal at its root, then run the picker. The checkout contains the launcher, QML files and Python helper, so keep them together.
 
 ```bash
-ln -s ~/Github/quickshell-wallpaper/bin/quickshell-wallpaper ~/.local/bin/quickshell-wallpaper
+./bin/quickshell-wallpaper open
+```
+
+`open` starts the background process if needed. Hyprland chooses the monitor. To run `quickshell-wallpaper` from any directory, make sure `~/.local/bin` is on your `PATH` and add a symlink from the repository root.
+
+```bash
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/bin/quickshell-wallpaper" "$HOME/.local/bin/quickshell-wallpaper"
 ```
 
 ### Add a Hyprland 0.57 Lua keybind
 
-An optional snippet lives at [hypr/wallpaper.lua](hypr/wallpaper.lua). It binds `SUPER + SHIFT + ALT + W` by default so it does not collide with an existing Waypaper shortcut, and starts the background daemon on Hyprland login.
+The optional [hypr/wallpaper.lua](hypr/wallpaper.lua) snippet starts the daemon at login and binds `SUPER + SHIFT + ALT + W` to toggle the picker on the monitor under the pointer.
 
-Back up your Hyprland config before editing it, then load the snippet from `~/.config/hypr/hyprland.lua`:
+Back up `~/.config/hypr/hyprland.lua` before editing it. Set `checkout` to your repository's absolute path and add this to the config.
 
 ```lua
-_G.QUICKSHELL_WALLPAPER = { keys = "SUPER + SHIFT + ALT + W" }
-dofile(os.getenv("HOME") .. "/Github/quickshell-wallpaper/hypr/wallpaper.lua")
+local checkout = os.getenv("HOME") .. "/src/quickshell-wallpaper"
+dofile(checkout .. "/hypr/wallpaper.lua")
 ```
 
-Set `keys` to your Waypaper binding only after removing the old Waypaper rule, because Hyprland executes every binding registered on the same key combination.
+See the [Lua setup reference](TECHNICAL.md#hyprland-057-lua-integration) to choose a different key combination. Remove an existing binding before reusing its shortcut.
 
 ### Try your first wallpaper change
 
-By default, the picker checks `QUICKSHELL_WALLPAPER_DIR`, then your saved folder, then `~/Bilder/02_Bilder/WallPaper`, `~/Pictures/Wallpapers` and `~/Pictures`. Supported formats are `.png`, `.jpg`, `.jpeg`, `.webp` and `.bmp`.
+The picker looks for wallpapers in [your configured or default folders](TECHNICAL.md#default-folder-resolution-order). Press `Ctrl+L` to choose a folder if the grid is empty. Supported formats are `.png`, `.jpg`, `.jpeg`, `.webp` and `.bmp`.
 
-1. Run `bin/quickshell-wallpaper toggle`. The overlay opens centered on the current monitor, showing thumbnails and a green monitor badge on each currently active wallpaper.
+1. Open the picker. A green monitor badge marks each active wallpaper.
 2. Press `/` or `Ctrl+F` and type part of a file name to filter the grid, then press `Enter` to move focus to the grid.
 3. Move with the arrow keys or `h`, `j`, `k` and `l`. The bottom inspector bar updates with resolution, aspect match against the target monitor and file size without changing your wallpaper.
-4. Pick a target monitor (`All` or a specific output) and fit mode (`Cover`, `Contain` or `Tile`), then press `Enter` or double-click a tile. The status line confirms the assignment after `hyprctl hyprpaper listactive` verifies it.
+4. Pick a target monitor (`All` or a specific output) and fit mode (`Cover`, `Contain` or `Tile`), then press `Enter` or double-click a tile. The status line confirms the assignment after hyprpaper reports the new wallpaper.
 5. Press `P` or `Space` to peek at the live desktop behind the picker, then press `P`, `Space`, `Esc` or click anywhere to return.
 6. Press `Ctrl+Z` to undo the change back to the previous wallpaper, or press `Esc` or click the outer backdrop to close the picker.
 
 ### Stop and remove
 
-Stop the background daemon and helper process:
+From the repository root, stop the background daemon and helper. The wallpaper stays in place.
 
 ```bash
-~/Github/quickshell-wallpaper/bin/quickshell-wallpaper stop
+./bin/quickshell-wallpaper stop
 ```
 
-Stopping the picker does not remove your current desktop wallpaper. To remove optional user data and cached thumbnails:
+If you enabled the Lua snippet, remove its `dofile(...)` line from `hyprland.lua`. If you created the command symlink, remove it before deleting the checkout.
 
 ```bash
-rm -f ~/.local/bin/quickshell-wallpaper
-rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/quickshell-wallpaper" "${XDG_CONFIG_HOME:-$HOME/.config}/quickshell-wallpaper"
+rm "$HOME/.local/bin/quickshell-wallpaper"
 ```
+
+To remove the thumbnail cache and saved preferences, see [where the picker stores its data](TECHNICAL.md#data-and-storage). Deleting the preferences also removes your favorites and recent folder list.
 
 ## General usage
 
@@ -85,11 +93,11 @@ Press `F` or click the star icon on a tile to mark a wallpaper as a favorite wit
 
 Press `R` or click **Random** to apply a random wallpaper from the currently filtered grid, avoiding the wallpaper already active on the target monitor when another choice exists. When two or more monitors are connected and **Target** is `All`, click **Shuffle All** to assign a different wallpaper to each monitor, then press `Ctrl+Z` if you want to revert all of them at once.
 
-You can also trigger changes from scripts or keybinds even when the picker is closed:
+From the repository root, you can also change wallpapers when the picker is closed. Use `quickshell-wallpaper` in scripts or keybinds if you added the symlink.
 
 ```bash
-quickshell-wallpaper random
-quickshell-wallpaper apply DP-1 ~/Pictures/Wallpapers/night.png contain
+./bin/quickshell-wallpaper random
+./bin/quickshell-wallpaper apply DP-1 ~/Pictures/Wallpapers/night.png contain
 ```
 
 ### Filter, sort and refresh
@@ -98,9 +106,13 @@ Use the filter bar to switch between **Any**, **Landscape**, **Portrait** and **
 
 ### Dark and light appearance
 
-The picker matches Waybar and the Quickshell desktop theme in dark mode by default, and follows live XDG Desktop Portal `org.freedesktop.appearance` `color-scheme` changes automatically.
+The picker follows the color scheme reported by the XDG Desktop Portal when PyGObject is available. Otherwise it uses the Qt color scheme, with dark as the default.
 
 ## Next steps
 
 - Read [TECHNICAL.md](TECHNICAL.md) for all CLI commands, environment variables, preference keys, storage paths and troubleshooting.
 - Read [DEVELOPMENT.md](DEVELOPMENT.md) for architecture, the helper wire protocol, local checks and test suites.
+
+## License
+
+[MIT](LICENSE)
