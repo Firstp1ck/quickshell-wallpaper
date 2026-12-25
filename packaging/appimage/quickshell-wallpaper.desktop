@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Quickshell Wallpaper
+Comment=Pick wallpapers for Hyprland monitors
+Exec=quickshell-wallpaper
+Icon=quickshell-wallpaper
+Terminal=false
+Categories=Settings;DesktopSettings;

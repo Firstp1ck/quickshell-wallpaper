@@ -1,0 +1,68 @@
+name: AppImage release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install build and smoke-test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils file python3-pil python3-pytest squashfs-tools
+
+      - name: Build and verify the AppImage
+        shell: bash
+        run: |
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            version=$GITHUB_REF_NAME
+          else
+            version=dev-${GITHUB_SHA:0:12}
+          fi
+          bash packaging/appimage/build.sh "$version" dist
+          asset="quickshell-wallpaper-$version-x86_64.AppImage"
+          (cd dist && sha256sum --check "$asset.sha256")
+          TEST_WALLPAPER_APPIMAGE="$PWD/dist/$asset" /usr/bin/python3 -m pytest -q \
+            tests/integration/test_controller.py::test_appimage_session
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: quickshell-wallpaper-appimage-x86_64
+          path: |
+            dist/*.AppImage
+            dist/*.AppImage.sha256
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: quickshell-wallpaper-appimage-x86_64
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          asset="quickshell-wallpaper-$GITHUB_REF_NAME-x86_64.AppImage"
+          sha256sum --check "$asset.sha256"
+          gh release create "$GITHUB_REF_NAME" "$asset" "$asset.sha256" --verify-tag --generate-notes

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+appdir=${APPDIR:-$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")}
+data_home=${XDG_DATA_HOME:-}
+[[ $data_home == /* ]] || data_home=$HOME/.local/share
+
+read -r payload_id < "$appdir/payload.sha256"
+[[ $payload_id =~ ^[0-9a-f]{64}$ ]] || exit 1
+store=$data_home/quickshell-wallpaper/appimages
+install_dir=$store/$payload_id
+
+# Quickshell identifies the daemon by its config path. That path and the Python
+# helper must remain available after the AppImage mount or extraction goes away.
+if [[ ! -x $install_dir/bin/quickshell-wallpaper ]]; then
+    (
+        umask 077
+        mkdir -p -- "$store"
+        temporary=$(mktemp -d -- "$store/.install.XXXXXXXX")
+        trap 'rm -rf -- "$temporary"' EXIT
+        cp -R -- "$appdir/payload/." "$temporary/"
+        mv -T --no-clobber -- "$temporary" "$install_dir"
+    )
+    if [[ ! -x $install_dir/bin/quickshell-wallpaper ]]; then
+        printf 'quickshell-wallpaper: cannot install AppImage files in %s\n' "$install_dir" >&2
+        exit 1
+    fi
+fi
+
+if [[ -n ${OWD:-} ]]; then
+    cd -- "$OWD"
+fi
+unset APPDIR APPIMAGE OWD
+if (( $# == 0 )); then
+    set -- open
+fi
+exec "$install_dir/bin/quickshell-wallpaper" "$@"

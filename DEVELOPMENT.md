@@ -127,3 +127,18 @@ Measured on a 32-thread host with a real 109-wallpaper collection (537 MB, PNG/J
 - Update [docs/protocol.md](docs/protocol.md), `tests/fixtures/protocol/*.json`, `tests/python/protocol_schema.py` and `tests/qml/tst_app.qml` together whenever changing helper commands or events.
 - Keep `quickshell/wallpaper/App.qml` and its child components free of `Quickshell` imports and color literals so offscreen Qt 6 tests and theme-token isolation keep passing.
 - If a future `hyprpaper` release fixes the upstream `STRETCH -> "fit" -> cover` IPC bug, verify it visually on an asymmetric image before re-enabling `stretch` in `backend/hyprpaper.py` and `quickshell/wallpaper/App.qml`.
+
+## AppImage releases
+
+The [AppImage release workflow](.github/workflows/release.yml) runs on x86_64 Linux. A manual run gives you an Actions artifact for testing. Pushing a new `vMAJOR.MINOR.PATCH` tag starts the same build and publishes a GitHub release with the AppImage and its SHA-256 checksum after the packaged session test passes.
+
+To build locally on x86_64 Linux, install `curl`, `desktop-file-validate`, `file` and `mksquashfs`. The builder verifies the pinned packaging tool and [AppImage runtime](https://github.com/AppImage/type2-runtime/tree/dd6cebedcbddde9c82f89b011e8e1d40b6e43868) before using them.
+
+```bash
+bash packaging/appimage/build.sh v0.1.0 dist
+(cd dist && sha256sum --check quickshell-wallpaper-v0.1.0-x86_64.AppImage.sha256)
+TEST_WALLPAPER_APPIMAGE="$PWD/dist/quickshell-wallpaper-v0.1.0-x86_64.AppImage" \
+    pytest -q tests/integration/test_controller.py::test_appimage_session
+```
+
+The test uses fake Quickshell and hyprpaper commands. It checks that the AppImage can reach the same daemon across invocations and use the packaged Python backend.

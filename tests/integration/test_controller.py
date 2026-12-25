@@ -123,6 +123,35 @@ def desk(tmp_path):
         os.kill(desk.pid, signal.SIGKILL)
 
 
+def test_appimage_session(desk):
+    image = os.environ.get("TEST_WALLPAPER_APPIMAGE")
+    if not image:
+        pytest.skip("set TEST_WALLPAPER_APPIMAGE to test a built AppImage")
+
+    for name in ("cp", "mkdir", "mktemp", "mv", "rm"):
+        (desk.base / "tools" / name).symlink_to(shutil.which(name))
+    data_home = desk.base / "appimage data"
+    desk.environment.update(APPIMAGE_EXTRACT_AND_RUN="1", XDG_DATA_HOME=str(data_home))
+
+    assert desk.run("--help", program=image)[0] == 0
+    assert desk.run("start", program=image) == (0, "", "")
+    assert desk.run("status", program=image) == (0, "running\n", "")
+    assert desk.run(program=image) == (0, "", "")
+    assert desk.state == "open"
+
+    wallpaper = desk.image("packaged.png")
+    assert desk.run("apply", "DP-1", "walls/packaged.png", program=image) == (
+        0, "Assigned packaged.png to DP-1 (Cover)\n", ""
+    )
+    assert desk.active["DP-1"] == wallpaper
+    assert desk.run("stop", program=image) == (0, "", "")
+    assert desk.run("status", program=image) == (1, "stopped\n", "")
+    configs = {Path(call["arguments"][call["arguments"].index("-p") + 1]) for call in desk.log("calls")}
+    config, = configs
+    assert config.is_relative_to(data_home)
+    assert config.is_file()
+
+
 def test_a_session(desk):
     # A selection inherited from another Quickshell application must not get in the way.
     desk.environment.update(QS_CONFIG_PATH="/other", QS_CONFIG_NAME="other")

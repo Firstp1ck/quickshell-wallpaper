@@ -18,6 +18,21 @@ Wallpapers apply for the current session. The picker leaves `hyprpaper.conf` alo
 
 ## Quick start
 
+### Run the AppImage
+
+On x86_64 Linux, download the `.AppImage` and its `.sha256` file from the repository's GitHub Releases page. The AppImage includes the picker and its helper. Install the runtime dependencies listed above on your Hyprland system.
+
+From the download directory, substitute the filename of your release for this example.
+
+```bash
+appimage=quickshell-wallpaper-v0.1.0-x86_64.AppImage
+sha256sum --check "$appimage.sha256" && chmod +x "$appimage" && "./$appimage"
+```
+
+If FUSE is unavailable, launch with `"./$appimage" --appimage-extract-and-run`. The same CLI commands work with the AppImage, including `toggle` for a keybind and `stop` before replacing an older build.
+
+On first run the AppImage copies its files to `${XDG_DATA_HOME:-$HOME/.local/share}/quickshell-wallpaper/appimages/` so the daemon can keep running after it exits. After stopping the daemon, you can remove these copies separately from your [preferences and thumbnail cache](TECHNICAL.md#data-and-storage).
+
 ### Run from the repository
 
 On Arch Linux, the runtime packages are `hyprland` (for `hyprctl`), `quickshell` (for `qs`), `hyprpaper` and `python-pillow`. Install `python-gobject` if you want the picker to follow your system theme.
