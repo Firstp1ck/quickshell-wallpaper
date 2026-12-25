@@ -6,6 +6,7 @@ Rectangle {
     required property Theme theme
     property string text
     property bool dismissable: false
+    readonly property bool hasKeyboard: retryButton.activeFocus || dismissButton.activeFocus
     signal retried()
     signal dismissed()
     implicitHeight: row.implicitHeight + theme.unit
@@ -31,12 +32,14 @@ Rectangle {
             Accessible.name: text
         }
         ActionButton {
+            id: retryButton
             objectName: "bannerRetry"
             theme: banner.theme
             text: "Retry"
             onClicked: banner.retried()
         }
         ActionButton {
+            id: dismissButton
             objectName: "bannerDismiss"
             theme: banner.theme
             visible: banner.dismissable

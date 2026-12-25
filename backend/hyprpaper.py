@@ -12,6 +12,7 @@ import fcntl
 import json
 import os
 import random
+import re
 import stat
 import subprocess
 import time
@@ -252,6 +253,22 @@ def validate_wallpaper_path(path: object) -> str:
 # hyprctl --------------------------------------------------------------------
 
 
+# "[hw]" marks hyprwire, which reports only the errno: 111 is ECONNREFUSED, 2 is ENOENT.
+_NOT_CONNECTED = re.compile(
+    r"\berr: (111|2)\b|failed to connect|couldn't connect|connection refused|no such file",
+    re.IGNORECASE,
+)
+_IPC_PREFIX = re.compile(r"^(\[hw\] err:|can't send:)\s*")
+
+
+def _describe_ipc_failure(detail: str) -> str:
+    """Explain a transport failure; hyprpaper's own answers are returned unchanged."""
+    if _NOT_CONNECTED.search(detail):
+        return "hyprpaper IPC error: cannot connect to hyprpaper (is it running?)"
+    reason, is_transport = _IPC_PREFIX.subn("", detail)
+    return f"hyprpaper IPC error: {reason or 'unknown failure'}" if is_transport else detail
+
+
 def _hyprctl(args: list[str], timeout: float) -> str:
     try:
         done = subprocess.run(
@@ -268,6 +285,8 @@ def _hyprctl(args: list[str], timeout: float) -> str:
     stdout = os.fsdecode(done.stdout)
     if done.returncode != 0:
         detail = (os.fsdecode(done.stderr).strip() or stdout.strip()).split("\n")[0]
+        if args[0] == "hyprpaper":
+            detail = _describe_ipc_failure(detail)
         raise HyprctlError(detail or f"hyprctl exited with status {done.returncode}")
     return stdout
 
@@ -303,9 +322,9 @@ def get_active(timeout: float = CALL_TIMEOUT) -> dict[str, str]:
         monitor, separator, path = line.partition(": ")
         if not separator:
             continue
-        # hyprctl reports IPC failures as "can't send: ..." on the same stream.
+        # hyprctl reports IPC failures as "can't send: ..." or "[hw] err: ..." on the same stream.
         if path and not path.startswith("/"):
-            raise HyprctlError(line.strip())
+            raise HyprctlError(_describe_ipc_failure(line.strip()))
         active[monitor] = os.path.realpath(path) if path else ""
     return active
 

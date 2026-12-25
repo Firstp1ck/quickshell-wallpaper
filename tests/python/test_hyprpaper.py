@@ -162,6 +162,50 @@ def test_ipc_error_text_is_not_mistaken_for_a_monitor(fake):
         get_active()
 
 
+NOT_CONNECTED = "hyprpaper IPC error: cannot connect to hyprpaper (is it running?)"
+
+
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [
+        ("[hw] err: err: 111", NOT_CONNECTED),
+        ("[hw] err: err: 111\ncan't send: failed to connect to hyprpaper (is it running?)", NOT_CONNECTED),
+        ("[hw] err: err: 2", NOT_CONNECTED),
+        ("can't send: failed to connect to hyprpaper (is it running?)", NOT_CONNECTED),
+        ("failed to connect to hyprpaper", NOT_CONNECTED),
+        ("Connection refused", NOT_CONNECTED),
+        ("[hw] err: err: 22", "hyprpaper IPC error: err: 22"),
+        ("[hw] err:", "hyprpaper IPC error: unknown failure"),
+        ("can't send: wire handshake failed", "hyprpaper IPC error: wire handshake failed"),
+        ("failed to set wallpaper: Invalid path", "failed to set wallpaper: Invalid path"),
+    ],
+)
+def test_ipc_failures_are_explained(fake, make_image, raw, shown):
+    path = make_image("a.png")
+    fake.behave(listactive={"mode": "error", "message": raw})
+    with pytest.raises(HyprctlError) as caught:
+        get_active()
+    assert str(caught.value) == shown
+    assert apply_wallpapers({"all": path}, "cover").error_text() == shown
+
+    fake.behave(wallpaper={"mode": "error", "message": raw})
+    outcome = apply_wallpapers({"DP-1": path}, "cover")
+    assert outcome.error_text() == f"DP-1: {shown}" and "[hw]" not in outcome.summary()
+
+
+def test_ipc_failure_printed_with_exit_zero_is_explained(fake):
+    fake.set(active={"[hw] err": "err: 111"})
+    with pytest.raises(HyprctlError) as caught:
+        get_active()
+    assert str(caught.value) == NOT_CONNECTED
+
+
+def test_missing_hyprctl_is_not_blamed_on_hyprpaper(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(HyprctlError, match="Could not run hyprctl"):
+        get_active()
+
+
 def test_apply_all_targets_exactly_the_connected_monitors(fake, make_image):
     path = make_image("ünï #1.png")
     outcome = apply_wallpapers({"all": path}, "contain")

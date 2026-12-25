@@ -470,7 +470,59 @@ TestCase {
         stage.open()
         keyClick(Qt.Key_Return)
         compare(stage.count("apply"), 0)
-        compare(app.status, "broken.jpg is not a readable image")
+        verify(!app.applying)
+        verify(find("banner").visible)
+        compare(find("bannerText").text, "Cannot apply broken.jpg: image header is unreadable")
+        verify(find("bannerRetry").visible)
+        compare(current(), "broken.jpg")
+        verify(!app.status.includes("Assigned"))
+        waitForRendering(app)
+        mouseClick(find("bannerRetry"))
+        compare(stage.last("apply").path, base + "broken.jpg")
+        stage.answer("apply_partial_failure", {summary: "Cannot decode broken.jpg", per_monitor: [], chosen_path: null})
+        verify(find("banner").visible)
+        compare(find("bannerText").text, "Cannot decode broken.jpg")
+        compare(current(), "broken.jpg")
+        compare(stage.count("scan"), 0)
+    }
+    function test_double_click_on_an_unreadable_image() {
+        stage.open()
+        mouseDoubleClickSequence(stage.tile("broken.jpg"), 40, 60)
+        compare(stage.count("apply"), 0)
+        verify(find("banner").visible)
+        waitForRendering(app)
+        mouseClick(find("bannerDismiss"))
+        verify(!find("banner").visible)
+        compare(focused(), "grid")
+    }
+    function test_retry_after_an_unreadable_image_was_replaced() {
+        stage.open()
+        keyClick(Qt.Key_Return)
+        waitForRendering(app)
+        mouseClick(find("bannerRetry"))
+        stage.answer("apply_ok", {chosen_path: base + "broken.jpg", summary: "Assigned broken.jpg to DP-1 (Cover)"})
+        verify(!find("banner").visible)
+        compare(app.status, "Assigned broken.jpg to DP-1 (Cover)")
+        compare(stage.count("scan"), 1) // the tile still shows the unreadable file
+        const events = stage.fixture("scan_chunks").map(each => Object.assign(each, {generation: app.generation}))
+        for (const event of events) {
+            for (const item of event.items ?? [])
+                if (item.path === base + "broken.jpg") Object.assign(item, {corrupt: false, width: 1920, height: 1080})
+            app.receive(event)
+        }
+        verify(!stage.tile("broken.jpg").broken)
+        compare(current(), "broken.jpg")
+        compare(focused(), "grid") // not the hidden Retry button
+        keyClick(Qt.Key_Return)
+        compare(stage.count("apply"), 2)
+    }
+    function test_an_unreadable_image_does_not_replace_a_pending_change() {
+        stage.open()
+        app.choose(1)
+        keyClick(Qt.Key_Return)
+        app.applyRow(0)
+        compare(app.error, "")
+        compare(app.lastApply.fields.path, base + "city lights.png")
     }
     function test_star_does_not_apply() {
         stage.open()
@@ -903,6 +955,58 @@ TestCase {
         app.openEditor()
         keyClick(Qt.Key_Escape)
         compare(stage.count("scan"), 0)
+    }
+    function test_the_default_folder_stays_in_the_recent_folders() {
+        stage.open()
+        app.home = "/home/user"
+        app.prefs = Object.assign({}, app.prefs, {folder: null, recent_folders: []})
+        verify(!find("recent").visible)
+        app.submitFolder("/home/user/other")
+        app.receive({event: "scan_start", generation: app.generation, folder: "/home/user/other", display_dir: "~/other", subfolders: true})
+        const requests = stage.sent.filter(each => each.cmd === "set_prefs")
+        compare(requests.map(each => each.patch), [{folder: "/home/user/Pictures/Wallpapers"}, {folder: "/home/user/other"}])
+        // As PrefsStore answers them: each folder goes to the front.
+        const answer = (id, folders) => app.receive({event: "prefs_updated", id: id, warning: null,
+            prefs: Object.assign({}, app.prefs, {folder: folders[0], recent_folders: folders})})
+        answer(requests[0].id, ["/home/user/Pictures/Wallpapers"])
+        compare(app.prefs.folder, "/home/user/other")
+        answer(requests[1].id, ["/home/user/other", "/home/user/Pictures/Wallpapers"])
+        const recent = find("recent")
+        compare(recent.options.map(each => each.text), ["~/other", "~/Pictures/Wallpapers"])
+        waitForRendering(app)
+        mouseClick(recent)
+        tryVerify(() => recent.popup.opened)
+        tryVerify(() => recent.popup.contentItem.itemAtIndex(1))
+        mouseClick(recent.popup.contentItem.itemAtIndex(1))
+        compare(stage.last("scan").folder, "/home/user/Pictures/Wallpapers")
+        stage.scan()
+        compare(app.folder, "/home/user/Pictures/Wallpapers")
+        // The folder that was left is already in front, so only the new one is stored.
+        compare(stage.count("set_prefs"), 3)
+    }
+    function test_a_folder_that_failed_is_not_recent() {
+        app.show()
+        app.receive(Object.assign(stage.fixture("scan_error"), {generation: app.generation}))
+        app.submitFolder("/home/user/Pictures/Wallpapers")
+        stage.scan()
+        compare(stage.sent.filter(each => each.cmd === "set_prefs").map(each => each.patch),
+            [{folder: "/home/user/Pictures/Wallpapers"}])
+    }
+    function test_recent_labels_shorten_only_the_home_folder() {
+        stage.open()
+        verify(app.home.startsWith("/"), app.home)
+        app.home = "/home/user"
+        app.prefs = Object.assign({}, app.prefs, {recent_folders: ["/home/user", "/home/user/a b", "/home/username/x", "/mnt/photos"]})
+        compare(find("recent").options, [{value: "/home/user", text: "~"}, {value: "/home/user/a b", text: "~/a b"},
+            {value: "/home/username/x", text: "/home/username/x"}, {value: "/mnt/photos", text: "/mnt/photos"}])
+    }
+    function test_refresh_shortcuts() {
+        stage.open()
+        compare(find("refresh").Accessible.name, "Refresh (Ctrl+R / F5)")
+        keyClick(Qt.Key_F5)
+        compare(stage.count("refresh"), 1)
+        keyClick(Qt.Key_R, Qt.ControlModifier)
+        compare(stage.count("refresh"), 2)
     }
     function test_recent_folder_that_is_gone() {
         stage.open()

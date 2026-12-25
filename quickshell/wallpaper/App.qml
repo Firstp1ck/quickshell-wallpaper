@@ -1,4 +1,5 @@
 pragma ComponentBehavior: Bound
+import QtCore
 import QtQuick
 import QtQuick.Layouts
 import "grid.js" as Grid
@@ -29,6 +30,8 @@ FocusScope {
     property real screenHeight: height
     readonly property var cardSize: Size.clampOverlay(screenWidth, screenHeight)
     readonly property bool compact: cardSize.width < 880
+
+    property string home: decodeURIComponent(String(StandardPaths.writableLocation(StandardPaths.HomeLocation)).replace("file://", ""))
 
     property bool shown: false
     property bool helperRunning: true
@@ -261,6 +264,7 @@ FocusScope {
         seen = again ? ({}) : null
         if (!again) clearItems()
         const chosen = scan.chosen
+        const previous = folderError ? "" : folder
         scan = {folder: message.folder, chosen: false, confirmed: true}
         folder = message.folder
         displayDir = message.display_dir
@@ -269,6 +273,9 @@ FocusScope {
         scanned = false
         if (!chosen) return
         editError = ""
+        // The default folder was never stored, so without this the recent folders would offer no way back to it.
+        // Two changes instead of a list, because the stored list may not have arrived yet.
+        if (previous && previous !== folder && prefs.recent_folders[0] !== previous) setPrefs({folder: previous})
         setPrefs({folder: folder})
         if (folderBar.editing) {
             folderBar.editing = false
@@ -545,9 +552,13 @@ FocusScope {
 
     function applyRow(index) {
         const item = rows[index]
-        if (!item) return
-        if (item.corrupt) notice = {text: item.display_name + " is not a readable image", tone: "error"}
-        else change("apply", {target: target, path: item.path, fit_mode: fitMode})
+        if (!item || applying) return
+        const fields = {target: target, path: item.path, fit_mode: fitMode}
+        if (!item.corrupt) { change("apply", fields); return }
+        // Retry does ask the helper, because the file may have been replaced since the scan.
+        lastApply = {cmd: "apply", fields: fields}
+        notice = null
+        applyError = "Cannot apply " + item.display_name + ": image header is unreadable"
     }
 
     function candidates() { return rows.filter(item => !item.corrupt && !item.thumbError).map(item => item.path) }
@@ -579,6 +590,8 @@ FocusScope {
         }
         stateError = ""
         notice = {text: message.summary, tone: message.per_monitor.every(each => each.ok) ? "success" : "warning"}
+        // The file was replaced since the scan, so its tile is outdated.
+        if (shown && !scanning && itemsByPath[message.chosen_path]?.corrupt) startScan({folder: folder})
         const row = message.action === "random" || message.action === "shuffle" ? rowOf(message.chosen_path) : -1
         if (row < 0) return
         choose(row)
@@ -812,6 +825,7 @@ FocusScope {
                     Layout.fillWidth: true
                     displayDir: app.displayDir
                     recent: app.prefs.recent_folders
+                    home: app.home
                     subfolders: app.prefs.subfolders
                     error: app.editError
                     shortcut: app.handleSlash
@@ -833,7 +847,7 @@ FocusScope {
                     theme: app.theme
                     symbol: true
                     text: "↻"
-                    hint: "Refresh (F5)"
+                    hint: "Refresh (Ctrl+R / F5)"
                     Layout.alignment: Qt.AlignTop
                     Layout.preferredHeight: app.theme.field
                     onClicked: app.refresh()
@@ -1010,6 +1024,8 @@ FocusScope {
                 dismissable: !app.helperError && app.applyError !== ""
                 onRetried: app.retry()
                 onDismissed: app.applyError = ""
+                // Its buttons keep the keyboard when only the banner around them disappears.
+                onVisibleChanged: if (!visible && hasKeyboard) grid.focusGrid()
             }
             Divider {}
             Item {

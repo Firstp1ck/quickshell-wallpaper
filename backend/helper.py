@@ -559,7 +559,8 @@ class Helper:
         try:
             active = hyprpaper.get_active()
         except hyprpaper.WallpaperError as error:
-            errors.append(f"hyprpaper: {error}")
+            detail = str(error)
+            errors.append(detail if detail.lower().startswith("hyprpaper") else f"hyprpaper: {detail}")
         prefs = self._prefs.data
         self._emit(
             {

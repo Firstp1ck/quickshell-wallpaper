@@ -7,6 +7,7 @@ ColumnLayout {
     required property Theme theme
     property string displayDir
     property var recent: []
+    property string home // shown as "~", like in displayDir
     property bool subfolders: false
     property bool editing: false
     property string error // of the submitted path; the typed text stays
@@ -21,6 +22,9 @@ ColumnLayout {
     signal subfoldersToggled()
     spacing: theme.unit / 2
 
+    function shorten(path) {
+        return home && (path === home || path.startsWith(home + "/")) ? "~" + path.slice(home.length) : path
+    }
     function focusEditor() { entry.focusAll() }
 
     GridLayout {
@@ -60,7 +64,7 @@ ColumnLayout {
             Layout.preferredWidth: bar.wrapped ? 86 : 96
             label: "Recent folders"
             caption: "Recent"
-            options: bar.recent.map(path => ({value: path, text: path}))
+            options: bar.recent.map(path => ({value: path, text: bar.shorten(path)}))
             popup.width: Math.min(bar.width, 420)
             popup.x: bar.wrapped ? 0 : width - popup.width
             shortcut: bar.shortcut
