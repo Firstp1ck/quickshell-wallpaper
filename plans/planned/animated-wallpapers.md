@@ -1,0 +1,76 @@
+# Animated wallpapers in Quickshell Wallpaper
+
+**Status** · Council planning complete. Implementation and renderer trials are pending.
+
+## Goal
+
+Browse stills, GIFs, and videos in the existing gallery and apply them to one monitor or all connected monitors. GIFs and videos loop silently. Active badges reflect what each monitor is showing, and Undo works across media types and partial failures.
+
+Keep hyprpaper for stills, including BMP and Tile. Use one optional motion renderer per animated monitor. Keep assignments session-only and preserve the existing login setup. The renderer choice is the first implementation gate.
+
+## Council decision
+
+One read-only round, based on `1dac629`. All three members recommended keeping hyprpaper for stills.
+
+| Member | Motion renderer | Reason |
+| --- | --- | --- |
+| Claude Opus 5.6 | mpvpaper first | Exact connector matching and structured playback queries. The memory and hotplug reports require a trial. |
+| GPT 6.3 Astra | gSlapper first | Per-output IPC, explicit layer selection, and session-state controls. Its query and mapped surface alone cannot confirm playback. |
+| Gemini 4 Neon | mpvpaper first | JSON IPC can confirm the current file and decoded video state. Fall back to gSlapper if mpvpaper fails the runtime trial. |
+
+Start with **mpvpaper 1.9**, with **gSlapper 1.6.0** as the trial fallback. mpvpaper's structured evidence fits the app's existing rule that success requires a confirmed assignment. Open memory and disconnect issues prevent treating this as a final renderer decision. gSlapper's tagged source permits overlapping connector matches such as `eDP-1` and `DP-1`, constructs some file URIs without escaping, and can silently display the first GIF frame when its decoder is missing. Test these cases if it becomes the candidate. Implement only the renderer that passes. [mpvpaper memory report](https://github.com/GhostNaN/mpvpaper/issues/117) · [mpvpaper disconnect report](https://github.com/GhostNaN/mpvpaper/issues/97) · [mpv JSON IPC](https://mpv.io/manual/stable/#json-ipc) · [gSlapper output matching](https://github.com/Nomadcxx/gSlapper/blob/v1.6.0/src/output_metadata.c) · [gSlapper renderer and IPC source](https://github.com/Nomadcxx/gSlapper/blob/v1.6.0/src/main.c)
+
+## 0. Prove the renderer contract
+
+Use a disposable Hyprland 0.57.2 / hyprpaper 0.8.5 session. Record exact renderer, distro package, media libraries, compositor, and GPU versions. Run stays within the session and only uses generated fixtures. Save the results before starting the adapter.
+
+- Exercise GIF, single-frame GIF, MP4, WebM, MKV, and MOV. Confirm that multi-frame fixtures visibly advance and loop, and that one-frame GIFs stay visible. Use fixtures with an audio track to verify silence. Check Cover and Contain on normal, rotated, and fractionally scaled outputs.
+- Require a bounded startup result. For mpvpaper, combine matching canonical path, file-loaded or equivalent fresh decoded-video evidence, and a mapped layer with the expected PID on exactly the target output. A socket, successful command response, or elapsed timer is insufficient. For gSlapper, prove equivalent readiness with its build-specific playback notification or another reliable signal. Reject a frozen animated GIF.
+- Start on the background layer. Verify its ordering against hyprpaper on the target version using layer data and pixels, including an external hyprpaper reapply of the same file. If background ordering cannot reliably identify the visible owner, try the bottom layer and check that panels, desktop widgets, clicks, fullscreen and Peek still behave correctly. Adopt one verified rule. In background mode an external still that covers motion wins. In bottom mode a change behind motion updates the base and is revealed when motion stops.
+- Verify bad codecs, failed starts, bad paths, stale sockets, hotplug and replug, renderer crash, session exit, and two different wallpapers at once. Check long filenames, spaces, commas, percent signs, hash signs and Unicode. Any unexpected layer on a second monitor fails the trial. Reject requests involving path encodings the renderer cannot round-trip.
+- Run an eight-hour loop soak on representative target hardware with two monitors. Record process and GPU memory, startup time, CPU/GPU load and thermal behavior. Pass when memory plateaus after warm-up, starts fit the configured deadline, and repeated replacements leave no extra process, socket or layer. Record fullscreen and idle behavior as well. Do not enable auto-pause unless it passes on the target compositor version.
+- If mpvpaper fails the readiness, layering, lifecycle, or soak contract, run the same gate for gSlapper. Verify animated GIF capability with `gst-libav` and test already escaped local URIs and unambiguous connector selection. If both fail, defer motion and record the exact blocker. [Layer-shell ordering contract](https://wayland.app/protocols/wlr-layer-shell-unstable-v1) · [gSlapper IPC](https://nomadcxx.github.io/gSlapper/docs/user-guide/ipc-control/)
+
+## 1. Share wallpaper state between the picker and CLI
+
+Extract the apply coordinator from [backend/hyprpaper.py](../../backend/hyprpaper.py) in a behavior-preserving step. Keep its cross-process lock, request deadlines, planner and per-monitor reconciliation. Keep hyprpaper IPC and its path validation in the still adapter. Use the shared coordinator from [backend/helper.py](../../backend/helper.py) and [backend/cli.py](../../backend/cli.py). Keep Hyprland as the monitor inventory source.
+
+Track the observed still assignment and app-owned motion assignment separately. Resolve the effective assignment per output using the verified layer rule. Keep unknown state distinct from empty state. Canonical path remains the gallery identity. Internal assignments also carry renderer, media kind and known fit. QML continues to consume the effective path map and receives additive capability and diagnostic fields. A still-renderer failure blocks still operations. A motion operation can proceed through its own checks, with any unknown base reported explicitly.
+
+## 2. Own the renderer and make changes reversible
+
+Use one on-demand, session-scoped supervisor for motion. The picker and CLI share it, so renderer lifetime is independent of the helper and popup. It owns process handles, private per-output sockets, and the small in-memory record of requested fit and ownership. Keep runtime paths short, private and scoped by Wayland display and Hyprland instance. Use bounded startup and shutdown, version the control protocol, and prevent duplicate supervisors with a startup lock. Bind child lifetime to the supervisor, reap children, and stop on monitor removal or compositor exit. On replug, let hyprpaper supply the still. Never signal a process based on its name, socket filename, or saved PID alone.
+
+Pass arguments as arrays and keep host player preferences, audio, scripts and restore state isolated. Start only for an animated assignment. Keep wallpaper running when the picker closes or stops. Provide an explicit **Stop animation** action and a matching CLI command that reveal the current still on the selected output. A renderer crash should also reveal the base. The next observation should update the badges.
+
+| Transition | Required behavior |
+| --- | --- |
+| Still → motion | Start and verify the candidate on the selected monitor. Clean up a failed candidate and leave the still visible. |
+| Motion → still | Apply and confirm the still before stopping motion. Reconcile both renderers after teardown. If the still fails, retain the animation when possible. |
+| Motion → motion | Stage and verify a replacement before retiring the old renderer. Keep the old assignment on failure. Verify that transient overlap does not affect visible output. In-place loading remains a later optimization unless it can pass the same rollback contract. |
+| Stop animation | Stop only the owned renderer on the requested monitor. Read the current still and reveal it without rewriting it. |
+
+Keep Undo in the helper with its existing 50-entry limit. Store prior and expected effective assignments for each changed output, including known motion fit. Releasing an overlay should reveal the current base even when an external command changed it while motion was active. Skip an undo when the output has since been reassigned externally. Skip disconnected outputs or permanently invalid prior files. Retain transient failures for retry. Confirm commands against post-apply observations, including partial failures. A wrong or unavailable observation must never produce an `Assigned` summary.
+
+## 3. Extend discovery, posters and controls
+
+- Keep the still list and fast path. Add `.gif`, `.mp4`, `.webm`, `.mkv`, and `.mov`. Support depends on the actual codec. Limit the first release to local files. Audio, URLs, live tile previews, new transition effects and restoring animations at login are out of scope. Leave animated WebP and APNG expansion for separate work.
+- Emit video rows before metadata is available. Use the existing visible-first thumbnail queue for GIF posters and bounded video probes. Use Pillow for GIF first frames and optional host `ffprobe`/`ffmpeg` for video metadata and posters. Ignore embedded cover art, check rotation and aspect, reject audio-only or undecodable video, and bound decoded dimensions, job time, output and worker count. Cancel outdated jobs and reap their subprocesses. Keep the existing still cache keys. Reuse the 480×270 poster cache and add media-specific keys. Show placeholders and a missing-tool message when metadata or posters are unavailable.
+- Add still/GIF/video filtering, media badges and optional duration in the inspector. Pending dimensions must remain distinguishable from corrupt media. Update resolution and aspect sorting when metadata arrives. Keep selection, keyboard navigation, favorites, Peek, and retry behavior. Update [the protocol](../../docs/protocol.md), its fixtures and schema, and the QML watchdog alongside the helper.
+- Offer Cover and Contain for motion. Tile stays available for stills. Disable explicit motion Apply with Tile selected and explain which fit modes work. Leave the stored preference intact. Exclude incompatible or unavailable candidates from Random and Shuffle.
+- Preserve still-only Random behavior by default, including existing keybinds. Let GUI users explicitly include motion through the media filter. Add a CLI media selector for opt-in Random. Explicit CLI Apply can take a supported motion file. Resolve All against the connected outputs when the action runs, and support mixed Shuffle assignments using the existing uniqueness and partial-result rules.
+
+## 4. Verify and ship
+
+- First run the existing still tests against the coordinator. Add focused tests with fake sockets and compositor layers for wrong PID, output or path, timeout, crash, launch races, stale sockets, reassignment, disconnect and cleanup. Include `still A → animation → still A → Undo → Undo`, mixed Shuffle with one failed monitor, and CLI Apply while the picker is stopped.
+- Test real short generated GIF/video fixtures, malformed input, rotation, audio-only containers, cache reuse and cancellation. Compare still and mixed-library scan latency with the existing baseline. Confirm first chunks arrive without waiting for video probes.
+- Run the final Python and QML suites, Qt 6 lint, and AppImage session checks, both with and without optional tools. Verify the AppImage can use the host renderer after unmount, and that the AppImage and checkout coordinate in the same session. Keep the renderer and its codec/probe requirements as optional host dependencies. Document supported versions, setup and Stop animation in the existing docs.
+- Repeat the visual transition and hotplug matrix with the integrated app in a disposable session. Record final trial evidence and compare it with the chosen renderer contract. Roll back by stopping app-owned motion and using the existing still picker. Any live desktop rollout or package installation is a separate action.
+
+## Progress
+
+- [x] Council recommendations collected and reconciled.
+- [ ] Renderer contract verified and candidate selected.
+- [ ] Coordinator and renderer integrated.
+- [ ] Gallery, CLI and Undo verified.
+- [ ] AppImage, live compositor checks and rollout docs verified.
