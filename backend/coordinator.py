@@ -221,7 +221,7 @@ def apply_plan(
         with apply_lock(lock_deadline(budget)):
             plan = _apply_locked(planner, budget, outcome, allow_no_monitors)
             if remember:
-                _save_confirmed(plan, outcome)
+                _save_confirmed(plan, outcome, budget)
     except WallpaperError as error:
         outcome.error = str(error)
         outcome.seen_after = observe_all(budget)
@@ -256,7 +256,7 @@ def _apply_locked(
     return plan
 
 
-def _save_confirmed(plan: Plan, outcome: ApplyOutcome) -> None:
+def _save_confirmed(plan: Plan, outcome: ApplyOutcome, budget: Budget) -> None:
     """Save both layers of each confirmed monitor. The others keep what was saved before."""
     after = outcome.seen_after
     monitors = {result.monitor for result in outcome.results if result.ok}
@@ -274,12 +274,18 @@ def _save_confirmed(plan: Plan, outcome: ApplyOutcome) -> None:
         return
     try:
         saved = outcome.saved_before = outcome.saved_after = saved_wallpapers.load_for_update()
+        gone = {
+            name
+            for name in monitors
+            if after.still(name) == "" and name in saved and saved[name].still is not None
+        }
+        emptied = gone & _connected_now(budget) if gone else gone
         changes = {}
         for name in sorted(monitors):
             before = saved.get(name, SavedWallpaper())
             animation = after.animation(name)
             changes[name] = SavedWallpaper(
-                _still_to_save(name, before.still, outcome),
+                None if name in emptied else _still_to_save(name, before.still, outcome),
                 Assignment(animation.path, animation.fit_mode) if animation else None,
             )
         saved_wallpapers.save(saved, changes)
@@ -287,6 +293,15 @@ def _save_confirmed(plan: Plan, outcome: ApplyOutcome) -> None:
     except WallpaperError as error:
         # The wallpaper itself did change, so this is no failure of the action.
         outcome.notes.append(f"Not saved for the next login: {error}")
+
+
+def _connected_now(budget: Budget) -> set[str]:
+    """Look again, because a monitor unplugged during the change also has no still. Empty if unknown."""
+    try:
+        timeout = min(budget.call_timeout, max(0.05, budget.deadline - time.monotonic()))
+        return {monitor.name for monitor in get_monitors(timeout)}
+    except HyprctlError:
+        return set()
 
 
 def _is_still_restored(monitor: str, outcome: ApplyOutcome) -> bool:
@@ -304,8 +319,6 @@ def _is_still_restored(monitor: str, outcome: ApplyOutcome) -> bool:
 
 def _still_to_save(monitor: str, before: Assignment | None, outcome: ApplyOutcome) -> Assignment | None:
     path = outcome.seen_after.still(monitor)
-    if path == "" and monitor in outcome.connected:
-        return None
     if not path or is_motion(path):
         # hyprpaper did not answer, or cannot know this monitor because it is disconnected.
         return before

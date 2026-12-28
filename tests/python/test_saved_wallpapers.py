@@ -224,6 +224,36 @@ def test_a_still_that_is_gone_is_forgotten(fake, moving, session, files):
     assert saved() == {"DP-2": ("b.png", "contain", "", "")}
 
 
+@pytest.mark.parametrize("target", ["DP-2", "all"])
+@pytest.mark.parametrize("recheck", ["ok", "error"])
+def test_a_monitor_unplugged_during_the_stop_keeps_its_still(fake, moving, session, files, target, recheck):
+    ok(session.apply("all", files["b"], "contain"))
+    ok(session.apply("DP-2", files["g"], "cover"))
+
+    def unplug():
+        # An empty still with DP-2 connected again would be cleared, so only the error keeps it.
+        names = ["DP-1"] if recheck == "ok" else ["DP-1", "DP-2"]
+        behavior = {"monitors": {"mode": "error"}} if recheck == "error" else {}
+        fake.set(monitors=[monitor(name) for name in names], active={"DP-1": files["b"]}, behavior=behavior)
+
+    moving.on_change = unplug
+    ok(session.stop_animation(target))
+    assert saved() == dict.fromkeys(["DP-1", "DP-2"], ("b.png", "contain", "", ""))
+
+
+def test_only_a_still_that_is_gone_costs_another_look_at_the_monitors(fake, moving, session, files):
+    def looks():
+        before = fake.calls.count(["-j", "monitors"])
+        ok(session.stop_animation("DP-1"))
+        return fake.calls.count(["-j", "monitors"]) - before
+
+    ok(session.apply("DP-1", files["b"], "contain"))
+    ordinary = looks()
+    fake.set(active={})
+    assert looks() == ordinary + 1 and saved() == {}
+    assert looks() == ordinary
+
+
 def test_a_still_that_hyprpaper_does_not_report_stays_saved(fake, moving, session, files):
     ok(session.apply("DP-1", files["b"], "contain"))
     ok(session.apply("DP-1", files["g"], "cover"))
