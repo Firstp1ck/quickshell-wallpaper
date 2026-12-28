@@ -87,10 +87,10 @@ All items target `feat/gslapper-wallpapers`. Record each result and any remainin
 | 1. Confirm scope and review design | Council | Round 2 unanimous at 632ac70 | Approved |
 | 2. Build and verify renderer, outputs, paths, audio, fits and ownership (§0) | Renderer worker and orchestrator | See renderer results below. Repeat with integrated app | Trial complete |
 | 3. Check resource use (§0) | Orchestrator | Ten cycles with 43826ab. Repeat at integration | Trial complete |
-| 4. Share state and supervise gSlapper (§1–2) | Backend worker | Still regressions, concurrency, bounded lifecycle, disconnect and crash tests | Pending |
+| 4. Share state and supervise gSlapper (§1–2) | Backend worker | 076c8c4 supervisor. Two-output start, independent Stop and unplug confirmed | Coordinator pending |
 | 5. Apply, Stop, Random, Shuffle and Undo (§2–3) | Backend worker | Picker and CLI transition matrix including partial failure | Pending |
-| 6. Discover media and cache posters (§3) | Media worker | abd8803, 119 focused tests reported, ~1 ms first chunk | In review |
-| 7. Update picker and protocol (§3) | UI worker | Shared fixtures, QML tests, screenshots and GUI failure cases | Pending |
+| 6. Discover media and cache posters (§3) | Media worker | 2a98b5e, 154 media checks, ~1 ms first chunk | Fixes in review |
+| 7. Update picker and protocol (§3) | UI worker | Shared fixtures, QML tests, screenshots and GUI failure cases | In progress |
 | 8. Verify distribution and documentation (§4) | Packaging worker and orchestrator | AppImage with and without tools, session lifetime, setup and rollback | Pending |
 | 9. Review and verify integration (§4) | Orchestrator | Wave reviews, final suites, lint, visual matrix and cleanup | Pending |
 | 10. Prepare unmerged PR | Orchestrator | Current base, checks and two fresh reviews | Pending |
@@ -118,6 +118,14 @@ A local build of 1.6.0 with libsystemd and gst-libav 1.28.10 ran inside Hyprland
 - Ten replacement cycles on two outputs passed, including eDP-1 followed by DP-1, malformed replacement, independent Stop and unplug/replug. Startup took 0.835–1.281 s, typical paired stop 0.514 s. GIF and MP4 processes used about 119 and 142 MiB RSS respectively without sustained growth. Normal teardown left no layers, players or IPC sockets. A hard kill leaves a socket for the supervisor to remove.
 - GIF, MP4, WebM, MKV and MOV advanced. A one-frame GIF stayed visible. The renderer accepted audio-only MP4 and ignored rotation and non-square pixel metadata. Require media.validate_motion before launch, exclude rotated, mirrored and non-square files and explain why. Validate this with the integrated app. Test actual audio isolation, fullscreen, widgets, Peek and transition visibility there.
 - Media scan is opt-in via include_motion. Video rows arrive pending and receive media_ready independently of scan_done. Poster failure alone does not make media unplayable. See docs/protocol.md and backend/media.py.
+
+## Integration contract at 2a98b5e
+
+The combined media and supervisor checks passed, 221 tests. The renderer passed both follow-up reviews. The isolated supervisor started a GIF on eDP-1 and a video on DP-1, stopped DP-1 independently, then recorded the eDP-1 disconnect and cleared all assignments.
+
+- Use backend.motion from the coordinator. Validate files before staging. Hold the apply lock across observation, writes and reconciliation. Pass absolute monotonic deadlines to motion_status, start_motion and stop_motion. Include start_seconds, stop_seconds, validation, capability, lock and reconciliation time. Keep the still deadline fast when no motion is involved. Check MediaUnavailableError before WallpaperValidationError so a missing tool leaves Undo retryable.
+- The picker sends include_motion on scan. Return motion (available, error, video_error) and motion_timeout_ms in state. Both state and apply_result include animations (monitor to canonical path, or null for unknown) alongside the effective active map. The picker adds 3 s watchdog slack. stop_animation takes target and request_id. Existing Random and Shuffle requests carry the filtered candidates.
+- Media fixes cover missing decoders, nonregular files, poster identity, canonical symlink classification, child cancellation, oversized GIFs, duration fallback and pending-only metadata replies. Update the protocol text to include ready GIFs with a size error. Keep canonical extensions authoritative for motion. Defer speculative decode and worker reuse changes pending measurements.
 
 ## Problems
 
