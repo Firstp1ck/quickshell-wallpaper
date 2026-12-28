@@ -1,6 +1,6 @@
 # Animated wallpapers in Quickshell Wallpaper
 
-**Status** · Council approved the design. Renderer trials completed for adapter development. Integrated checks remain pending.
+**Status** · Council approved the design. Playback and coordinator checks are in progress. Distribution and final reviews remain pending.
 
 ## Goal
 
@@ -87,10 +87,10 @@ All items target `feat/gslapper-wallpapers`. Record each result and any remainin
 | 1. Confirm scope and review design | Council | Round 2 unanimous at 632ac70 | Approved |
 | 2. Build and verify renderer, outputs, paths, audio, fits and ownership (§0) | Renderer worker and orchestrator | See renderer results below. Repeat with integrated app | Trial complete |
 | 3. Check resource use (§0) | Orchestrator | Ten cycles with 43826ab. Repeat at integration | Trial complete |
-| 4. Share state and supervise gSlapper (§1–2) | Backend worker | 076c8c4 supervisor. Two-output start, independent Stop and unplug confirmed | Coordinator pending |
-| 5. Apply, Stop, Random, Shuffle and Undo (§2–3) | Backend worker | Picker and CLI transition matrix including partial failure | Pending |
-| 6. Discover media and cache posters (§3) | Media worker | 2a98b5e, 154 media checks, ~1 ms first chunk | Fixes in review |
-| 7. Update picker and protocol (§3) | UI worker | Shared fixtures, QML tests, screenshots and GUI failure cases | In progress |
+| 4. Share state and supervise gSlapper (§1–2) | Backend worker | 97a3370 integrated supervisor and coordinator. See stress results below | In review |
+| 5. Apply, Stop, Random, Shuffle and Undo (§2–3) | Backend worker | 29244d4 and a839810. Real double Undo, Stop and mixed Shuffle passed | In review |
+| 6. Discover media and cache posters (§3) | Media worker | 2a98b5e and 53e0604. Named pipe rejection and scan latency verified | Verified |
+| 7. Update picker and protocol (§3) | UI worker | f6f2b65 and a839810. Real picker and offscreen checks. Review fixes pending | In progress |
 | 8. Verify distribution and documentation (§4) | Packaging worker and orchestrator | AppImage with and without tools, session lifetime, setup and rollback | Pending |
 | 9. Review and verify integration (§4) | Orchestrator | Wave reviews, final suites, lint, visual matrix and cleanup | Pending |
 | 10. Prepare unmerged PR | Orchestrator | Current base, checks and two fresh reviews | Pending |
@@ -131,3 +131,12 @@ The combined media and supervisor checks passed, 221 tests. The renderer passed 
 
 - gSlapper is absent from PATH. Use a disposable local build. Leave the live session and global packages unchanged.
 - A long runtime directory broke Hyprland IPC. A short private runtime directory fixed it. One early trial reported a missing Wayland interface. Subsequent trials checked the registry before launch and succeeded. Keep startup failure and cleanup tests.
+
+## Review and integration evidence
+
+- The user approved fixing remaining second-round defects before the PR. The GIF header now uses the same regular-file check as the decoder (53e0604). A named pipe consumed the full 0.75 s validation budget before the fix. Direct validation and both timed entry points rejected it within 30 ms afterwards.
+- Supervisor 858e7bb and 6c6c826 address stale file identity per target, expiry before launch and Stop, interrupted teardown, uncertain layer removal across outputs, a lost reply and invalid runtime locks. The worker ran 101 motion tests. Keep an empty runtime directory and released lock after failed startup for reuse. A malformed monitor string is outside the supported client protocol. Defer event-driven readiness and unmap polling changes without measured benefit.
+- With 6c6c826 and the patched renderer, ten paired replacements on eDP-1 and DP-1 took 1.765–1.921 s each. The two single starts took 1.307 and 0.956 s. Independent Stop took 0.508 s. RSS ranged from 115 to 120 MiB for GIFs and 137 to 142 MiB for video. Short process CPU samples ranged from 0 to 5.3%. Card-wide GPU activity was 7–26% and includes other applications. The run covered failure, reapply behind motion, unplug, replug and a forced renderer crash. No test renderer, supervisor, layer or launch directory persisted. This was a short trial on small fixtures.
+- A one-second MP4 with AAC audio advanced past two loops. GStreamer playsink reported “no audio needed”. Wayland tracing showed an empty input region. A fullscreen Qt window covered the motion layer on the same output. Exiting fullscreen revealed moving frames.
+- A temporary assembly of the coordinator, 53e0604 and f6f2b65 passed real picker Apply, Peek, monitor move, reopen and Undo, playback after picker shutdown and CLI Stop in disposable Hyprland. The helper restored a GIF and the prior still with successive Undos, restored stopped motion and kept playing through invalid replacement attempts. Mixed Shuffle showed distinct GIF, video and still assignments across three outputs. Repeat on the final candidate.
+- On 500 synthetic hard-linked still entries, median warm scan time over eleven runs was 5.18 ms compared with 4.91 ms on upstream 1dac629. For 250 stills, 125 GIFs and 125 videos, the first 50 entries took 0.70 ms warm and the scan took 5.99 ms. No video probe ran on the scan path. These timings exclude thumbnail generation.
