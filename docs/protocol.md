@@ -158,7 +158,7 @@ The stack lives in the helper's memory, holds 50 entries and survives closing th
 - Applying the same wallpaper with another fit mode adds no entry, because `listactive` does not report fit modes.
 - A monitor that ends up without any wallpaper counts as changed, so its earlier one can be restored.
 - A monitor that had no wallpaper before is not recorded, because there is nothing to restore.
-- Wallpapers from before the session are restored with `cover`.
+- Wallpapers from before the session are restored with their [saved](../TECHNICAL.md#restore) fit mode, or with `cover` if this still was not saved.
 - After an undo only connected monitors that still show the wrong wallpaper stay on the stack for a retry. Skipped monitors are dropped, also when no monitor is connected at all. If time runs out while the earlier files are checked, the whole entry stays.
 
 With animations an entry holds both layers of a monitor, the still and the animation, and also records a change of the animation's fit mode. Such a monitor follows these rules instead, also if a still replaced an animation that had failed or whose state was unknown:

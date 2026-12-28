@@ -68,6 +68,7 @@ class Plan:
     the one assigned to that monitor started. ``postponed`` could not be
     attempted for a reason that may pass; ``skipped`` never will be.
     ``releases_all`` adds every animation that turns up elsewhere to ``releases``.
+    ``restored`` are skipped monitors that were seen to show what was asked for.
     """
 
     assignments: dict[str, Checked] = field(default_factory=dict)
@@ -79,6 +80,7 @@ class Plan:
     beneath: dict[str, Beneath] = field(default_factory=dict)
     postponed: dict[str, str] = field(default_factory=dict)
     renderer: str = ""
+    restored: set[str] = field(default_factory=set)
 
 
 Planner = Callable[[Snapshot, Budget], Plan]

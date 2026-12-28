@@ -1,7 +1,6 @@
 """Picker UI preferences.
 
-Holds browsing choices only. Active wallpapers belong to hyprpaper and are
-never written here.
+Holds browsing choices only. The wallpapers to restore are in backend/saved_wallpapers.py.
 """
 
 from __future__ import annotations
@@ -35,7 +34,7 @@ def _one_of(*allowed: object) -> Callable[[object], bool]:
     return lambda value: any(type(value) is type(item) and value == item for item in allowed)
 
 
-def _is_path(value: object) -> bool:
+def is_path(value: object) -> bool:
     if not isinstance(value, str) or value == "" or "\0" in value:
         return False
     try:
@@ -47,11 +46,11 @@ def _is_path(value: object) -> bool:
 
 
 def _is_path_list(value: object) -> bool:
-    return isinstance(value, list) and all(_is_path(item) for item in value)
+    return isinstance(value, list) and all(is_path(item) for item in value)
 
 
 VALIDATORS: dict[str, Callable[[object], bool]] = {
-    "folder": lambda value: value is None or _is_path(value),
+    "folder": lambda value: value is None or is_path(value),
     "recent_folders": _is_path_list,
     "subfolders": lambda value: isinstance(value, bool),
     "sort": _one_of("name", "mtime", "resolution", "aspect"),
@@ -60,6 +59,36 @@ VALIDATORS: dict[str, Callable[[object], bool]] = {
     "columns": _one_of(3, 4, 5),
     "favorites": _is_path_list,
 }
+
+
+def move_damaged_aside(path: str) -> None:
+    """Keep every damaged file, without clobbering earlier backups."""
+    backup = path + ".damaged"
+    suffix = 1
+    while os.path.exists(backup):
+        backup = f"{path}.damaged.{suffix}"
+        suffix += 1
+    with contextlib.suppress(FileNotFoundError):
+        os.replace(path, backup)
+
+
+def write_json(path: str, data: object, *, durable: bool = False) -> None:
+    """Replace the file atomically. ``durable`` waits until a power loss cannot empty it."""
+    directory = os.path.dirname(path)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=directory, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(data, stream, indent=2)
+            stream.write("\n")
+            if durable:
+                stream.flush()
+                os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
 
 
 def default_prefs_path() -> str:
@@ -109,7 +138,7 @@ class PrefsStore:
             return copy.deepcopy(self._data)
 
     def toggle_favorite(self, path: object) -> dict:
-        if not _is_path(path):
+        if not is_path(path):
             raise ValueError("No wallpaper path was given")
         canonical = os.path.realpath(path)
         with self._lock:
@@ -156,30 +185,13 @@ class PrefsStore:
         return data
 
     def _save(self) -> None:
-        directory = os.path.dirname(self.path)
-        temporary = None
         try:
-            os.makedirs(directory, mode=0o700, exist_ok=True)
             if self._keep_unreadable_file:
-                # Preserve every damaged preferences file without clobbering earlier backups.
-                backup = self.path + ".damaged"
-                suffix = 1
-                while os.path.exists(backup):
-                    backup = f"{self.path}.damaged.{suffix}"
-                    suffix += 1
-                with contextlib.suppress(FileNotFoundError):
-                    os.replace(self.path, backup)
+                move_damaged_aside(self.path)
                 self._keep_unreadable_file = False
-            fd, temporary = tempfile.mkstemp(dir=directory, suffix=".tmp")
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                json.dump(self._data, stream, indent=2)
-                stream.write("\n")
-            os.replace(temporary, self.path)
+            write_json(self.path, self._data)
             self.warning = None
         except OSError as error:
-            if temporary:
-                with contextlib.suppress(OSError):
-                    os.unlink(temporary)
             self.warning = f"Preferences are not saved: {error.strerror}"
 
 

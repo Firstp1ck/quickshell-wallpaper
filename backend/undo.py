@@ -12,6 +12,7 @@ from backend.media import MediaUnavailableError
 from backend.motion import MotionAssignment
 from backend.picks import Beneath, FileChecker, Plan, Snapshot
 from backend.raster import ApplyDeadlineError, WallpaperValidationError
+from backend.saved_wallpapers import Saved
 
 MAX_UNDO_DEPTH = 50
 
@@ -61,6 +62,9 @@ class ApplySession:
         self._undo: list[Entry] = []
         # listactive does not report fit modes, so remember those applied in this session.
         self._applied: dict[str, Assignment] = {}
+        # The still that was saved when _applied was last known to be the newest. If another one is
+        # saved now, another process has set it since.
+        self._saved_then: dict[str, Assignment | None] = {}
 
     @property
     def undo_depth(self) -> int:
@@ -98,7 +102,9 @@ class ApplySession:
         before = outcome.seen_before
         path_before, path_after = before.still(monitor), outcome.still_left(monitor)
         still_before = (
-            Assignment(path_before, self._fit_mode_of(monitor, path_before)) if path_before else None
+            Assignment(path_before, self._fit_mode_of(monitor, path_before, outcome.saved_before))
+            if path_before
+            else None
         )
         animation_before = before.animation(monitor)
         animation_after = outcome.animations_left.get(monitor, animation_before)
@@ -126,12 +132,20 @@ class ApplySession:
         return change if change.reverts_something else None
 
     def _remember_fit_modes(self, outcome: ApplyOutcome) -> None:
+        for monitor, still in self._saved_then.items():
+            if _saved_still(outcome.saved_before, monitor) == still:
+                self._saved_then[monitor] = _saved_still(outcome.saved_after, monitor)
         for monitor in outcome.accepted:
             self._applied[monitor] = outcome.written[monitor]
+            self._saved_then[monitor] = _saved_still(outcome.saved_after, monitor)
 
-    def _fit_mode_of(self, monitor: str, path: str) -> str:
-        applied = self._applied.get(monitor)
-        return applied.fit_mode if applied and applied.path == path else "cover"
+    def _fit_mode_of(self, monitor: str, path: str, saved: Saved | None = None) -> str:
+        applied, still = self._applied.get(monitor), _saved_still(saved or {}, monitor)
+        is_newest = still == self._saved_then.get(monitor)
+        for known in (applied, still) if is_newest else (still, applied):
+            if known and known.path == path:
+                return known.fit_mode
+        return "cover"
 
     # Taking back ------------------------------------------------------------
 
@@ -177,6 +191,11 @@ class ApplySession:
                 rest = {name: item for name, item in self._undo[index].items() if name != monitor}
                 self._undo[index : index + 1] = [rest] if rest else []
             return
+
+
+def _saved_still(saved: Saved, monitor: str) -> Assignment | None:
+    row = saved.get(monitor)
+    return row.still if row else None
 
 
 def _join(older: LayerChange, newer: LayerChange) -> LayerChange:
@@ -305,11 +324,11 @@ class _Attempt:
         elif unseen:
             plan.postponed[monitor] = unseen
         elif start is None:
-            plan.skipped[monitor] = (
-                "its wallpaper was changed since"
-                if restores_still and current != change.still_before.path
-                else "it was restored already"
-            )
+            if restores_still and current != change.still_before.path:
+                plan.skipped[monitor] = "its wallpaper was changed since"
+            else:
+                plan.skipped[monitor] = "it was restored already"
+                plan.restored.add(monitor)
 
     def left_over(
         self, result: coordinator.MonitorResult, outcome: ApplyOutcome

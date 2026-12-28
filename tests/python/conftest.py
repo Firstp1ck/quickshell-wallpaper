@@ -80,6 +80,7 @@ def fake(monkeypatch, tmp_path_factory):
         ("HOME", "home"),
         ("XDG_CACHE_HOME", "cache"),
         ("XDG_CONFIG_HOME", "config"),
+        ("XDG_STATE_HOME", "state"),
         ("XDG_RUNTIME_DIR", "run"),
     ):
         directory = base / name

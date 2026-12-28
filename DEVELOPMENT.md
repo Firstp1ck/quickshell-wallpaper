@@ -33,9 +33,11 @@ Run the checks from the repository root. They use the checkout directly and need
 | `backend/scanner.py` | Directory traversal with `(st_dev, st_ino)` symlink-cycle protection, canonical-path deduplication, chunked streaming and stat-keyed metadata cache |
 | `backend/thumbs.py` | Disk thumbnail cache (`480x270` JPEG, `reducing_gap=3.0`, post-resize EXIF transpose, LRU pruning) and `--worker` subprocess server |
 | `backend/prefs.py` | Atomic UI preferences store (`prefs.json`), `os.fsencode` path checks, non-clobbering `.damaged` backups and unwritable fallback |
+| `backend/saved_wallpapers.py` | Validated `wallpapers.json` with the last confirmed still and animation of each monitor |
+| `backend/restore.py` | `restore` command: waits for hyprpaper, then applies the saved stills and after them the animations |
 | `backend/theme.py` | Event-driven `Gio.DBus` watcher for `org.freedesktop.portal.Settings.SettingChanged` (`org.freedesktop.appearance` `color-scheme`) |
 | `backend/helper.py` | Resident JSONL RPC server, generation gate, short-lived multi-process thumbnail pool, scan worker and serial apply worker |
-| `backend/cli.py` | Headless `random`, `apply` and `stop-animation` entry point sharing `backend/coordinator.py` and the cross-process apply lock |
+| `backend/cli.py` | Headless `random`, `apply`, `stop-animation` and `restore` entry point sharing `backend/coordinator.py` and the cross-process apply lock |
 | `quickshell/wallpaper/Theme.qml` | Sole color, spacing, geometry, typography and motion token owner (atomic dark and light palettes) |
 | `quickshell/wallpaper/App.qml` | Main picker UI, `ListModel` ingestion, keyboard/Peek/scrim state machine, Inspector Strip, ErrorBanner and StatusLine (zero `Quickshell` imports) |
 | `quickshell/wallpaper/shell.qml` | Persistent `ShellRoot`, `IpcHandler`, `Process` helper supervisor and `LazyLoader`-backed `PanelWindow` overlay |
@@ -50,8 +52,9 @@ Run the checks from the repository root. They use the checkout directly and need
 ## Architecture and control flow
 
 1. **Single sources of truth:**
-   - `hyprpaper` IPC (`hyprctl hyprpaper listactive` and `wallpaper`) owns still assignments (session-only, never persisted to disk).
+   - `hyprpaper` IPC (`hyprctl hyprpaper listactive` and `wallpaper`) owns the current still assignments.
    - The motion supervisor owns animations in memory. A visible animation covers the still, and `backend/layers.py` derives the effective wallpaper from both.
+   - `wallpapers.json` holds what `restore` shows later, and never says what is visible now. `coordinator.apply_plan()` writes it for confirmed monitors while it still holds the apply lock, so the picker, the CLI and Undo share one place. `restore` passes `remember=False`.
    - Hyprland (`hyprctl -j monitors`) owns connected monitors, dimensions and `transform`.
    - `Theme.qml` owns all palette, spacing and typography literals (verified by a zero-match literal-color scan outside `Theme.qml`).
 2. **Overlay memory lifecycle (`shell.qml`):**
