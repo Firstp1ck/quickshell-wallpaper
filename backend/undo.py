@@ -21,10 +21,11 @@ class LayerChange:
     """What one action changed on one monitor.
 
     ``still_before`` is None if there was no still or it was unknown, so that
-    none can be restored. ``still_after`` is the path observed afterwards, or
-    None if unknown. ``wrote_still`` is whether the app replaced the still, and
-    not some other program. ``uncertain`` means that an undo has tried to restore
-    the animation and did not see it afterwards.
+    none can be restored. ``still_after`` is the path that the app left there, or
+    None if unknown. A restored still may only replace this one. ``wrote_still``
+    is whether the app replaced the still, and not some other program.
+    ``uncertain`` means that an undo has tried to restore the animation and did
+    not see it afterwards.
     """
 
     still_before: Assignment | None
@@ -91,8 +92,8 @@ class ApplySession:
 
     def _change_of(self, monitor: str, outcome: ApplyOutcome) -> LayerChange | None:
         """Compare the layers before and after. Returns None if nothing can be taken back."""
-        before, after = outcome.seen_before, outcome.seen_after
-        path_before, path_after = before.still(monitor), after.still(monitor)
+        before = outcome.seen_before
+        path_before, path_after = before.still(monitor), outcome.still_left(monitor)
         still_before = (
             Assignment(path_before, self._fit_mode_of(monitor, path_before)) if path_before else None
         )
@@ -104,6 +105,9 @@ class ApplySession:
             and path_after is not None
             and (path_after or None) != (path_before or None)
         )
+        if (animation_before or animation_after) and path_after and wrote_still:
+            # Any other path came from another program, and nothing shows that ours was there.
+            wrote_still = path_after == written.path
         if animation_before != animation_after and written and path_after == written.path:
             # Only then is a new fit of the same still worth an entry of its own.
             wrote_still = monitor in outcome.accepted and written != still_before
@@ -290,7 +294,9 @@ class _Attempt:
             plan.postponed[monitor] = unseen
         elif start is None:
             plan.skipped[monitor] = (
-                "its wallpaper was changed since" if restores_still else "it was restored already"
+                "its wallpaper was changed since"
+                if restores_still and current != change.still_before.path
+                else "it was restored already"
             )
 
     def left_over(
@@ -318,7 +324,7 @@ class _Attempt:
             return None
         return replace(
             change,
-            still_after=after.still(monitor) if still_done else change.still_after,
+            still_after=outcome.still_left(monitor) if still_done else change.still_after,
             animation_after=animation,
             wrote_still=change.wrote_still and not still_done,
             uncertain=uncertain,

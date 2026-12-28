@@ -6,10 +6,11 @@ import pytest
 from conftest import monitor
 from motion_fake import FakeMotion
 
+from backend import coordinator
 from backend.media import MediaUnavailableError
 from backend.motion import MotionCapability
 from backend.raster import RasterDecoder
-from backend.undo import ApplySession
+from backend.undo import ApplySession, _join
 
 
 @pytest.fixture
@@ -482,3 +483,101 @@ def test_undo_after_an_unsettled_stop_keeps_a_still_set_meanwhile(fake, moving, 
     fake.set(active={"DP-1": files["c"]})
     assert "changed since" in session.undo().error_text()
     assert moving.running == {} and fake.active == {"DP-1": files["c"]}
+
+
+# What the picker wrote, if the last look shows something else or nothing ------
+
+
+def test_still_set_right_after_the_animation_ended_is_kept(fake, moving, session, files):
+    apply(session, files["g"])
+    moving.on_change = lambda: fake.set(active={"DP-1": files["c"]})
+    assert not session.apply("DP-1", files["b"], "cover").ok
+    moving.on_change = lambda: None
+    for depth in (1, 0):
+        outcome = session.undo()
+        assert outcome.results[0].status == "skipped" and session.undo_depth == depth
+        assert fake.active == {"DP-1": files["c"]} and moving.running == {}
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_own_still_is_remembered_if_the_last_look_fails(fake, moving, session, files, foreign):
+    apply(session, files["g"])
+    moving.on_change = lambda: fake.behave(listactive={"mode": "error"})
+    outcome = session.apply("DP-1", files["b"], "tile")
+    assert outcome.results[0].status == "unconfirmed" and session.undo_depth == 2
+    assert session._fit_mode_of("DP-1", files["b"]) == "tile"
+    moving.on_change = lambda: None
+    fake.behave()
+    if foreign:
+        fake.set(active={"DP-1": files["c"]})
+        assert "changed since" in session.undo().error_text()
+        assert fake.active == {"DP-1": files["c"]} and moving.running == {}
+        return
+    assert undo(session, 1).after == {"DP-1": files["g"]} and fake.active == {"DP-1": files["a"]}
+    assert undo(session, 0).after == {"DP-1": files["a"]}
+
+
+def test_new_fit_is_remembered_if_the_last_look_fails(fake, moving, session, files):
+    apply(session, files["a"], "contain")
+    apply(session, files["g"])
+    moving.on_change = lambda: fake.behave(listactive={"mode": "error"})
+    session.apply("DP-1", files["a"], "tile")
+    moving.on_change = lambda: None
+    fake.behave()
+    undo(session, 1)
+    assert fake.wallpaper_requests[-1] == f"DP-1, {files['a']}, contain"
+
+
+def test_still_that_replaced_ours_below_a_lasting_animation_is_kept(fake, moving, session, files):
+    apply(session, files["g"])
+    moving.fail_stop = {"DP-1": "stuck"}
+    moving.on_change = lambda: fake.set(active={"DP-1": files["c"]})
+    assert not session.apply("DP-1", files["b"], "cover").ok
+    moving.fail_stop, moving.on_change = {}, lambda: None
+    assert "changed since" in session.undo().error_text()
+    assert fake.active == {"DP-1": files["c"]} and moving.names == {"DP-1": "g.gif"}
+
+
+def test_still_that_was_never_seen_as_ours_is_kept(fake, moving, session, files, monkeypatch):
+    apply(session, files["g"])
+    send = coordinator.send_wallpaper
+
+    def replaced(*args):
+        error = send(*args)
+        fake.set(active={"DP-1": files["c"]})
+        return error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(coordinator, "send_wallpaper", replaced)
+        assert not session.apply("DP-1", files["b"], "cover").ok
+    assert undo(session, 0).after == {"DP-1": files["c"]}, "only the GIF is ours to end"
+
+
+def test_lost_still_can_be_restored(fake, moving, session, files):
+    apply(session, files["g"])
+    moving.on_change = lambda: fake.set(active={"DP-1": ""})
+    session.apply("DP-1", files["b"], "cover")
+    moving.on_change = lambda: None
+    undo(session, 1)
+    assert fake.active == {"DP-1": files["a"]} and moving.names == {"DP-1": "g.gif"}
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_undo_that_reveals_a_still_does_not_write_it_again(fake, moving, session, files, foreign):
+    # Leaves an entry that ends the GIF and restores a.png below it.
+    apply(session, files["g"])
+    moving.fail_stop = {"DP-1": "stuck"}
+    session.apply("DP-1", files["b"], "cover")
+    moving.fail_stop = {}
+    first = session._undo[0]["DP-1"]
+    session._undo = [{"DP-1": _join(first, session._undo[1]["DP-1"])}]
+
+    def disturb():
+        if foreign:
+            fake.set(active={"DP-1": files["c"]})
+        else:
+            fake.behave(listactive={"mode": "error"})
+
+    moving.on_change = disturb
+    assert not session.undo().ok and session.undo_depth == 0
+    assert fake.active == {"DP-1": files["c" if foreign else "a"]} and moving.running == {}

@@ -148,7 +148,7 @@ Measured on a 32-thread host with a real 109-wallpaper collection (537 MB, PNG/J
 - If a future `hyprpaper` release fixes the upstream `STRETCH -> "fit" -> cover` IPC bug, verify it visually on an asymmetric image before re-enabling `stretch` in `backend/hyprpaper.py` and `quickshell/wallpaper/App.qml`.
 
 - To move to another gSlapper release, update the pinned commit and patch in `packaging/gslapper`, run its `test.sh` and repeat the [animation workflows](docs/gui-workflows.md#animated-wallpapers). Change the capability marker if the command line contract changes.
-- Raise `PROTOCOL` in `backend/motion_protocol.py` when a start request changes its meaning. Status and stop must stay compatible, because an older supervisor can still be running after an update.
+- Raise `PROTOCOL` in `backend/motion_protocol.py` when a start request changes its meaning. Status and stop must stay compatible, because an older supervisor can still be running after an update. Only add optional fields to replies, such as `previous`, and treat a missing one as unknown.
 
 ## AppImage releases
 

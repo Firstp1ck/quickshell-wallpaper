@@ -163,7 +163,7 @@ The stack lives in the helper's memory, holds 50 entries and survives closing th
 
 With animations an entry holds both layers of a monitor, the still and the animation, and also records a change of the animation's fit mode. Such a monitor follows these rules instead:
 
-- Undo restores the earlier animation, the earlier still below it, or both. It touches the still only if this helper changed it and nobody else has since, so a wallpaper set by another program stays, also one that appears while the earlier animation starts.
+- Undo restores the earlier animation, the earlier still below it, or both. It touches the still only if this helper changed it and nobody else has since, so a wallpaper set by another program stays, also one that appears while the earlier animation starts or right after this helper changed the still.
 - If the visible wallpaper was changed since, or the animation that Undo would end has already ended, the monitor is `skipped` and dropped.
 - It is `failed` and stays for a retry if the renderer or `ffprobe` is missing, a check takes too long, or the state is unknown. If only one layer could be restored, the retry covers the other one. An animation counts as restored only once its layer is seen on the monitor. The retry starts one again that runs without being shown, unless the still was changed since.
 - If the earlier GIF or video can never be shown again, or an unusable still is all that is left to restore, the monitor is `skipped`, and the next Undo goes back to the wallpaper before that.

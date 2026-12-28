@@ -102,7 +102,8 @@ class ApplyOutcome:
     connected: list[str] = field(default_factory=list)
     # Stills sent to hyprpaper, whether or not that worked.
     written: dict[str, Assignment] = field(default_factory=dict)
-    # Those of them that hyprpaper took. An unchanged path alone is no evidence for a new fit mode.
+    # Those of them that hyprpaper took, also if the last look shows something else or failed.
+    # An unchanged path alone is no evidence for a new fit mode.
     accepted: set[str] = field(default_factory=set)
     # Where a still was not restored, because another program had replaced it meanwhile.
     preserved: set[str] = field(default_factory=set)
@@ -130,6 +131,14 @@ class ApplyOutcome:
     def previous(self) -> dict[str, str | None]:
         """Pre-apply path of each targeted monitor whose assignment changed."""
         return {r.monitor: self.before.get(r.monitor) for r in self.results if r.changed}
+
+    def still_left(self, monitor: str) -> str | None:
+        """The still as the app left it, "" if the monitor lost it, or None if unknown.
+
+        Another program can have replaced it before the last look, which is no change of the app.
+        """
+        last = self.seen_after.still(monitor)
+        return self.written[monitor].path if monitor in self.accepted and last != "" else last
 
     def error_text(self) -> str | None:
         if self.ok:
@@ -266,6 +275,7 @@ class _Change:
         ending = [m for m in plan.releases if self._may_play(m)]
         if self.covered:
             stills = observe(self.budget)
+            self.outcome.accepted = self.accepted_in(stills)
             ending += [
                 m for m in self.covered if self.judge_still(m, stills).status != "failed"
             ]
@@ -285,12 +295,7 @@ class _Change:
 
         after = self.outcome.seen_after = observe_all(self.budget)
         self.outcome.animations_left = self.animations_left(after)
-        self.outcome.accepted = {
-            monitor
-            for monitor, still in self.outcome.written.items()
-            if after.still(monitor) == still.path
-            and (self.errors[monitor] is None or self.before.still(monitor) != still.path)
-        }
+        self.outcome.accepted |= self.accepted_in(after.stills)
         releases = plan.releases
         if plan.releases_all:
             left = after.animations() or {}
@@ -316,6 +321,14 @@ class _Change:
             return
         self.outcome.written[monitor] = assignment
         self.errors[monitor] = send_wallpaper(monitor, assignment, self.budget)
+
+    def accepted_in(self, stills: Mapping[str, str] | None) -> set[str]:
+        return {
+            monitor
+            for monitor, still in self.outcome.written.items()
+            if (stills or {}).get(monitor) == still.path
+            and (self.errors[monitor] is None or self.before.still(monitor) != still.path)
+        }
 
     def restore_beneath(self, monitor: str) -> None:
         # Starting an animation takes seconds, in which another program can have set a wallpaper.
@@ -394,6 +407,10 @@ class _Change:
         still_changed = result.changed
         result.observed_path = after.shown(monitor)
         result.changed = self.visibly_changed(monitor)
+        if after.stills is None and monitor in self.outcome.accepted:
+            # Seen before the animation ended.
+            result.status = "unconfirmed"
+            result.error = f"changed without confirmation ({result.error})"
         if result.status == "failed":
             return result
         stopped = self.stopped.results.get(monitor)

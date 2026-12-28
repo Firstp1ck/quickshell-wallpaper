@@ -15,7 +15,9 @@ from PIL import Image
 from backend import motion, motion_protocol
 from backend.media import SQUARE_PIXELS, MediaInfo, MediaUnavailableError, MotionCheck
 from backend.motion import (
+    MotionAssignment,
     MotionError,
+    MotionStatus,
     motion_capability,
     motion_status,
     start_motion,
@@ -293,7 +295,7 @@ def protocol_1():
         "monitor": "DP-1", "path": "/a.gif", "kind": "gif", "fit_mode": "cover",
         "request": "x", "visible": True,
     }  # fmt: skip
-    state = {"running": [playing], "errors": {}, "answers_stop": True, "removes": True}
+    state = {"running": [playing], "errors": {}, "answers_stop": True, "removes": True, "extra": {}}
 
     def serve():
         while True:
@@ -312,7 +314,7 @@ def protocol_1():
                         continue
                 reply = {
                     "protocol": 1, "running": state["running"], "ended": {}, "error": "",
-                    "errors": errors,
+                    "errors": errors, **(state["extra"] if request["op"] == "stop" else {}),
                 }  # fmt: skip
                 connection.sendall(json.dumps(reply).encode() + b"\n")
 
@@ -350,6 +352,41 @@ def test_a_lost_answer_of_protocol_1_confirms_nothing(protocol_1, removes, statu
     # Its status could not tell whether an earlier removal has finished.
     if removes:
         assert stop_dp_1().status == "unknown"
+
+
+@pytest.fixture
+def lost_look(monkeypatch):
+    """Lose the answer to the look before the change, but not to later ones."""
+    look = motion._status
+    lost = [MotionStatus(None, "no answer")]
+    monkeypatch.setattr(motion, "_status", lambda *a, **k: lost.pop() if lost else look(*a, **k))
+
+
+PREVIOUS = {"monitor": "DP-1", "path": "/a.gif", "kind": "gif", "fit_mode": "cover"}
+
+
+@pytest.mark.parametrize(
+    "previous", [None, [PREVIOUS], [], "x", [3], [{"monitor": "DP-1"}]], ids=str
+)
+def test_a_stop_reply_replaces_only_a_lost_look(protocol_1, lost_look, previous):
+    if previous is not None:
+        protocol_1["extra"] = {"previous": previous}
+    result = stop_dp_1()
+    assert result.status == "confirmed"
+    # Older supervisors do not say it, so what played stays unknown.
+    known = MotionAssignment("/a.gif", "gif", "cover") if previous == [PREVIOUS] else None
+    assert result.previous == known
+
+
+def test_a_look_that_was_answered_counts_more_than_the_reply(protocol_1):
+    protocol_1["extra"] = {"previous": [{**PREVIOUS, "path": "/other.gif"}]}
+    assert stop_dp_1().previous.path == "/a.gif"
+
+
+def test_a_lost_look_and_a_lost_reply_leave_it_unknown(protocol_1, lost_look):
+    protocol_1.update(answers_stop=False, extra={"previous": [PREVIOUS]})
+    batch = stop_motion(None, time.monotonic() + 9)
+    assert batch.error and batch.results == {}
 
 
 def test_a_lock_without_an_answer_means_unknown():

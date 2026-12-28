@@ -518,6 +518,7 @@ class Supervisor:
     async def start(self, request: dict, is_gone: Callable[[], bool]) -> dict:
         targets = self.check_start(request)
         async with self.changing:
+            previous = self.playing({target["monitor"] for target in targets})
             slots = asyncio.Semaphore(MAX_STAGED)
             work = [
                 asyncio.ensure_future(self.replace(target, request, slots, is_gone))
@@ -530,7 +531,7 @@ class Supervisor:
                     task.cancel()
                 await finish(work)
             monitors = (target["monitor"] for target in targets)
-            return await self.report(dict(zip(monitors, errors)))
+            return await self.report(dict(zip(monitors, errors))) | {"previous": previous}
 
     @staticmethod
     def check_start(request: dict) -> list[dict]:
@@ -559,15 +560,23 @@ class Supervisor:
             # Includes candidates that an earlier request could not remove.
             targets = [r for r in self.renderers if wanted is None or self.affects(r, wanted)]
             names = {renderer.monitor for renderer in targets}
+            previous = self.playing(names)
             if time.monotonic() >= deadline:
-                return await self.report(
-                    dict.fromkeys(names, "Not attempted: the deadline was reached")
-                )
+                errors = dict.fromkeys(names, "Not attempted: the deadline was reached")
+                return await self.report(errors) | {"previous": previous}
             await self.end(targets)
             for name in names if wanted is None else wanted:
                 self.ended.pop(name, None)
             # What could not be removed is reported as unsettled.
-            return await self.report({})
+            return await self.report({}) | {"previous": previous}
+
+    def playing(self, monitors: Collection[str]) -> list[dict[str, str]]:
+        """What was accepted on these monitors and is not ending already."""
+        return [
+            {name: getattr(renderer, name) for name in ("monitor", "path", "kind", "fit_mode")}
+            for monitor, renderer in self.running.items()
+            if monitor in monitors and renderer.retiring is None
+        ]
 
     async def report(self, errors: dict[str, str]) -> dict:
         problem = ""

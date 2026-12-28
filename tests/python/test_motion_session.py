@@ -86,3 +86,51 @@ def test_stop_all_finds_disconnected_monitors_after_a_failed_look(
     outcome = session.stop_animation("all")
     assert outcome.ok and desk.names() == {}, outcome.error_text()
     assert "Stopped the animation on eDP-1 (not connected)" in outcome.summary()
+
+
+def lose_status(monkeypatch, count):
+    """Lose the next answers to status requests, as if the supervisor was too slow."""
+    exchange = motion._exchange
+    left = [None] * count
+
+    def lossy(session, message, deadline):
+        if message["op"] == "status" and left:
+            left.pop()
+            raise motion.MotionError("no answer")
+        return exchange(session, message, deadline)
+
+    monkeypatch.setattr(motion, "_exchange", lossy)
+    return left
+
+
+@pytest.mark.parametrize("action", ["stop", "stop all", "still", "animation"])
+def test_a_change_can_be_undone_if_no_look_before_it_was_answered(
+    desk, wallpapers, monkeypatch, action  # noqa: F811
+):
+    session = ApplySession()
+    assert ApplySession().apply("DP-1", wallpapers["g"], "contain").ok
+    left = lose_status(monkeypatch, 2)
+    if action.startswith("stop"):
+        outcome = session.stop_animation("all" if action == "stop all" else "DP-1")
+        assert "Stopped the animation on DP-1 (now shows a.png)" in outcome.summary()
+    else:
+        outcome = session.apply("DP-1", wallpapers["b" if action == "still" else "h"], "cover")
+    assert outcome.ok and not left and session.undo_depth == 1, outcome.error_text()
+    outcome = session.undo()
+    assert outcome.ok and outcome.after["DP-1"] == wallpapers["g"], outcome.error_text()
+    assert motion.motion_status().running["DP-1"].fit_mode == "contain"
+
+
+def test_stop_all_without_a_look_remembers_a_disconnected_monitor(
+    desk, fake, wallpapers, monkeypatch  # noqa: F811
+):
+    session = ApplySession()
+    assert ApplySession().apply("eDP-1", wallpapers["g"], "cover").ok
+    monitors = fake.read()["monitors"]
+    fake.set(monitors=[each for each in monitors if each["name"] == "DP-1"])
+    lose_status(monkeypatch, 2)
+    outcome = session.stop_animation("all")
+    assert outcome.ok and session.undo_depth == 1, outcome.error_text()
+    assert "Stopped the animation on eDP-1 (not connected)" in outcome.summary()
+    fake.set(monitors=monitors)
+    assert session.undo().ok and desk.names() == {"eDP-1": "g.gif"}

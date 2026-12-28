@@ -313,6 +313,7 @@ def start_motion(
     except WallpaperError as error:
         after = _status(deadline, settle=True)
         return _batch(files, request, before, after, {}, str(error))
+    before = _complete(before, reply)
     return _batch(files, request, before, _parse_status(reply), reply.get("errors", {}), "")
 
 
@@ -339,6 +340,7 @@ def stop_motion(monitors: Iterable[str] | None, deadline: float) -> MotionBatch:
             # Every version reports in `errors` what it could not remove.
             after = replace(_parse_status(reply), complete=True)
             errors = reply.get("errors", {})
+            before = _complete(before, reply)
         elif before.running == {} and before.complete and not before.unsettled:
             after = before
         else:
@@ -433,18 +435,8 @@ def _status(deadline: float, settle: bool = False) -> MotionStatus:
 def _parse_status(reply: dict) -> MotionStatus:
     # Another version may have written this, so unknown fields are ignored.
     try:
-        running = {
-            item["monitor"]: MotionAssignment(
-                item["path"],
-                item["kind"],
-                item["fit_mode"],
-                item.get("visible"),
-                item.get("request", ""),
-            )
-            for item in reply["running"]
-        }
         return MotionStatus(
-            running,
+            _parse_animations(reply["running"]),
             reply.get("error", ""),
             dict(reply.get("ended", {})),
             dict(reply.get("unsettled", {})),
@@ -454,6 +446,33 @@ def _parse_status(reply: dict) -> MotionStatus:
     except (KeyError, TypeError, ValueError):
         reason = reply.get("error") or "The animation process sent an unreadable answer"
         return MotionStatus(None, str(reason))
+
+
+def _parse_animations(items: list[dict]) -> dict[str, MotionAssignment]:
+    return {
+        item["monitor"]: MotionAssignment(
+            item["path"],
+            item["kind"],
+            item["fit_mode"],
+            item.get("visible"),
+            item.get("request", ""),
+        )
+        for item in items
+    }
+
+
+def _complete(before: MotionStatus, reply: dict) -> MotionStatus:
+    """Replace a failed look before a change by what the reply says was playing.
+
+    Supervisors before this field do not say it, so then it stays unknown.
+    """
+    if before.known or "previous" not in reply:
+        return before
+    try:
+        # Covers only what the change concerned.
+        return MotionStatus(_parse_animations(reply["previous"]), complete=False)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return before
 
 
 # Supervisor -----------------------------------------------------------------

@@ -2,6 +2,12 @@
 
 This covers the renderer's command line and IPC, the runtime directory of one
 Hyprland session, and the one-line JSON messages on the control socket.
+
+The reply to a start or stop has the fields of a status reply, and ``errors`` by
+monitor. ``previous`` lists what played on the monitors concerned right before
+the change, as ``monitor``, ``path``, ``kind`` and ``fit_mode``. It leaves out
+animations that were ending already and ones that never passed their checks. An
+older supervisor does not send it, so its absence means unknown, not nothing.
 """
 
 from __future__ import annotations

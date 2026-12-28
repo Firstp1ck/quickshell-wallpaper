@@ -516,6 +516,35 @@ def test_a_withdrawn_request_is_settled_only_after_all_its_teardown(desk):
     assert desk.names() == {"DP-1": "old.gif"}
 
 
+def ask_to_stop(desk, **message):
+    with desk.send(op="stop", **message) as connection:
+        return json.loads(connection.makefile("rb").readline())
+
+
+def test_stop_names_what_it_ended(desk):
+    assert desk.start(DP_1=desk.file("a.gif", "contain"), eDP_1="b.mp4").ok
+    (item,) = ask_to_stop(desk, monitors=["DP-1"])["previous"]
+    path = str(desk.files / "a.gif")
+    assert item == {"monitor": "DP-1", "path": path, "kind": "gif", "fit_mode": "contain"}
+    # Nothing was attempted here, so this is also what still plays.
+    late = ask_to_stop(desk, monitors=None, deadline=time.monotonic())
+    assert [item["monitor"] for item in late["previous"]] == ["eDP-1"] and late["errors"]
+    assert [item["monitor"] for item in ask_to_stop(desk, monitors=None)["previous"]] == ["eDP-1"]
+    assert ask_to_stop(desk, monitors=None)["previous"] == []
+
+
+def test_stop_does_not_name_what_was_ending_already(desk):
+    desk.compositor.released.clear()
+    # A candidate that was never accepted, and one that an earlier stop could not remove.
+    assert not desk.start(DP_1="everywhere.gif").ok
+    desk.compositor.plug("DP-2")
+    assert desk.start(DP_2="b.gif").ok
+    assert not desk.stop("DP-2").ok
+    assert set(desk.names()) == {"DP-1", "DP-2"}
+    assert ask_to_stop(desk, monitors=None)["previous"] == []
+    desk.compositor.released.set()
+
+
 def test_a_client_that_leaves_during_a_stop_does_not_hide_the_rest_of_it(desk):
     assert desk.start(DP_1="a.gif", eDP_1="stubborn.gif").ok
     pids = {entry["args"][11]: entry["pid"] for entry in desk.launches}
