@@ -212,3 +212,23 @@ def test_a_stop_that_succeeds_only_when_repeated_can_be_undone(
     assert outcome.ok and session.undo_depth == 1, outcome.error_text()
     outcome = session.undo()
     assert outcome.ok and desk.names() == {"DP-1": "g.gif"}, outcome.error_text()
+
+
+@pytest.mark.parametrize("answered", [True, False])
+@pytest.mark.parametrize("foreign", [True, False])
+def test_undo_of_a_still_over_a_failed_candidate_keeps_a_later_still(
+    desk, fake, wallpapers, make_image, monkeypatch, foreign, answered  # noqa: F811
+):
+    session = ApplySession()
+    external = make_image("external.png")
+    desk.compositor.released.clear()
+    assert not desk.start(DP_1="everywhere.gif").ok
+    release_during("stop", desk, monkeypatch, answered)
+    outcome = session.apply("DP-1", wallpapers["b"], "cover")
+    assert outcome.ok and session.undo_depth == 1, outcome.error_text()
+    if foreign:
+        fake.set(active={**fake.active, "DP-1": external})
+    outcome = session.undo()
+    assert outcome.ok != foreign and session.undo_depth == 0, outcome.summary()
+    assert fake.active["DP-1"] == (external if foreign else wallpapers["a"])
+    assert desk.names() == {}

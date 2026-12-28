@@ -8,7 +8,7 @@ from motion_fake import FakeMotion
 
 from backend import coordinator
 from backend.media import MediaUnavailableError
-from backend.motion import MotionCapability
+from backend.motion import MotionAssignment, MotionCapability
 from backend.raster import RasterDecoder
 from backend.undo import ApplySession, _join
 
@@ -581,3 +581,81 @@ def test_undo_that_reveals_a_still_does_not_write_it_again(fake, moving, session
     moving.on_change = disturb
     assert not session.undo().ok and session.undo_depth == 0
     assert fake.active == {"DP-1": files["c" if foreign else "a"]} and moving.running == {}
+
+
+# A still over what remained of an animation that was never accepted ----------
+
+
+def apply_over_a_failed_animation(moving, session, path):
+    """The next change also ends the failed animation, which no entry may name."""
+    failed = MotionAssignment("/failed.gif", "gif", "cover", True, accepted=False)
+    moving.running, moving.unsettled = {"DP-1": failed}, {"DP-1": "still being removed"}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(moving, "judge", moving.judge)
+        settle(moving)
+        return session.apply("DP-1", path, "cover")
+
+
+def undo_keeps_a_foreign_still(fake, session, files):
+    fake.set(active={"DP-1": files["c"]})
+    outcome = session.undo()
+    assert "changed since" in outcome.error_text() and session.undo_depth == 0
+    assert fake.active == {"DP-1": files["c"]}
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+@pytest.mark.parametrize("mode", ["ok", "apply_then_error"])
+def test_still_over_a_failed_animation(fake, moving, session, files, mode, foreign):
+    fake.behave(wallpaper={"mode": mode})
+    outcome = apply_over_a_failed_animation(moving, session, files["b"])
+    assert outcome.ok == (mode == "ok") and session.undo_depth == 1 and moving.running == {}
+    fake.behave()
+    if foreign:
+        undo_keeps_a_foreign_still(fake, session, files)
+    else:
+        assert undo(session, 0).after == {"DP-1": files["a"]}
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+@pytest.mark.parametrize(
+    "problem", [{"listactive": {"mode": "error"}}, {"wallpaper": {"mode": "noop"}}], ids=str
+)
+def test_failed_undo_over_a_failed_animation_is_retried(
+    fake, moving, session, files, problem, foreign
+):
+    apply_over_a_failed_animation(moving, session, files["b"])
+    fake.behave(**problem)
+    assert not session.undo().ok and session.undo_depth == 1
+    assert fake.active == {"DP-1": files["b"]}
+    fake.behave()
+    if foreign:
+        undo_keeps_a_foreign_still(fake, session, files)
+    else:
+        assert undo(session, 0).after == {"DP-1": files["a"]}
+
+
+def test_foreign_still_right_after_the_failed_animation_ended_is_kept(
+    fake, moving, session, files
+):
+    moving.on_change = lambda: fake.set(active={"DP-1": files["c"]})
+    assert not apply_over_a_failed_animation(moving, session, files["b"]).ok
+    moving.on_change = lambda: None
+    undo_keeps_a_foreign_still(fake, session, files)
+
+
+def test_still_that_was_never_seen_over_a_failed_animation_is_not_ours(
+    fake, moving, session, files
+):
+    fake.behave(wallpaper={"mode": "noop"})
+    moving.on_look = lambda number: number > 1 and fake.set(active={"DP-1": files["c"]})
+    assert not apply_over_a_failed_animation(moving, session, files["b"]).ok
+    assert session.undo_depth == 0 and fake.active == {"DP-1": files["c"]}
+
+
+def test_joined_changes_keep_the_guard(fake, moving, session, files):
+    apply(session, files["b"])
+    moving.play("DP-1", files["g"])
+    assert session.stop_animation("DP-1").ok and session.undo_depth == 2
+    os.unlink(files["g"])
+    assert session.undo().results[0].status == "skipped" and session.undo_depth == 1
+    undo_keeps_a_foreign_still(fake, session, files)

@@ -107,6 +107,8 @@ class ApplyOutcome:
     accepted: set[str] = field(default_factory=set)
     # Where a still was not restored, because another program had replaced it meanwhile.
     preserved: set[str] = field(default_factory=set)
+    # Monitors where an animation could have covered the new still, also if none is known.
+    covered: set[str] = field(default_factory=set)
     # Animations after the change, also if the last observation failed.
     animations_left: dict[str, MotionAssignment | None] = field(default_factory=dict)
 
@@ -253,6 +255,7 @@ class _Change:
         self.files = {m: a for m, a in plan.assignments.items() if isinstance(a, MotionFile)}
         # Also where the state is unknown, because an animation would hide the new still.
         self.covered = [m for m in self.stills if self._may_play(m)]
+        outcome.covered = set(self.covered)
         self.errors: dict[str, str | None] = {}
         self.stopped = MotionBatch({})
         self.started = MotionBatch({})

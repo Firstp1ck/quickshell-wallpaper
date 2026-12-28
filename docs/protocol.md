@@ -161,7 +161,7 @@ The stack lives in the helper's memory, holds 50 entries and survives closing th
 - Wallpapers from before the session are restored with `cover`.
 - After an undo only connected monitors that still show the wrong wallpaper stay on the stack for a retry. Skipped monitors are dropped, also when no monitor is connected at all. If time runs out while the earlier files are checked, the whole entry stays.
 
-With animations an entry holds both layers of a monitor, the still and the animation, and also records a change of the animation's fit mode. Such a monitor follows these rules instead:
+With animations an entry holds both layers of a monitor, the still and the animation, and also records a change of the animation's fit mode. Such a monitor follows these rules instead, also if a still replaced an animation that had failed or whose state was unknown:
 
 - Undo restores the earlier animation, the earlier still below it, or both. It touches the still only if this helper changed it and nobody else has since, so a wallpaper set by another program stays, also one that appears while the earlier animation starts or right after this helper changed the still.
 - If the visible wallpaper was changed since, or the animation that Undo would end has already ended, the monitor is `skipped` and dropped.

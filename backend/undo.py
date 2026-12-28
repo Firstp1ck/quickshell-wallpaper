@@ -25,7 +25,8 @@ class LayerChange:
     None if unknown. A restored still may only replace this one. ``wrote_still``
     is whether the app replaced the still, and not some other program.
     ``uncertain`` means that an undo has tried to restore the animation and did
-    not see it afterwards.
+    not see it afterwards. ``involved_motion`` keeps the rules for animations where
+    neither field names one, such as after a still replaced a failed one.
     """
 
     still_before: Assignment | None
@@ -34,10 +35,12 @@ class LayerChange:
     animation_after: MotionAssignment | None = None
     wrote_still: bool = True
     uncertain: bool = False
+    involved_motion: bool = False
 
     @property
     def has_motion(self) -> bool:
-        return self.animation_before is not None or self.animation_after is not None
+        animations = (self.animation_before, self.animation_after)
+        return self.involved_motion or animations != (None, None)
 
     @property
     def reverts_something(self) -> bool:
@@ -105,13 +108,21 @@ class ApplySession:
             and path_after is not None
             and (path_after or None) != (path_before or None)
         )
-        if (animation_before or animation_after) and path_after and wrote_still:
+        covered = monitor in outcome.covered
+        if (animation_before or animation_after or covered) and path_after and wrote_still:
             # Any other path came from another program, and nothing shows that ours was there.
             wrote_still = path_after == written.path
         if animation_before != animation_after and written and path_after == written.path:
             # Only then is a new fit of the same still worth an entry of its own.
             wrote_still = monitor in outcome.accepted and written != still_before
-        change = LayerChange(still_before, path_after, animation_before, animation_after, wrote_still)
+        change = LayerChange(
+            still_before,
+            path_after,
+            animation_before,
+            animation_after,
+            wrote_still,
+            involved_motion=covered,
+        )
         return change if change.reverts_something else None
 
     def _remember_fit_modes(self, outcome: ApplyOutcome) -> None:
@@ -186,6 +197,7 @@ def _join(older: LayerChange, newer: LayerChange) -> LayerChange:
         animation_after=newer.animation_after,
         wrote_still=base is not None,
         uncertain=False,
+        involved_motion=older.has_motion or newer.has_motion,
     )
 
 
