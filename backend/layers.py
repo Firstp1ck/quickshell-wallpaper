@@ -56,8 +56,12 @@ class Observation:
         """Why it is unknown whether an animation is shown here, or "" if it is known."""
         if not self.motion.known:
             return self.motion.error or "The animation process did not answer"
+        return self._unsettled.get(monitor, "")
+
+    @property
+    def _unsettled(self) -> dict[str, str]:
         # getattr, because the field came after the first version of MotionStatus.
-        return getattr(self.motion, "unsettled", {}).get(monitor, "")
+        return getattr(self.motion, "unsettled", {})
 
     def animation(self, monitor: str) -> MotionAssignment | None:
         """The animation the app runs here. None also stands for an unknown state, see doubt()."""
@@ -79,15 +83,19 @@ class Observation:
         names = dict.fromkeys([*(self.stills or {}), *self.motion.running])
         return {name: path for name in names if (path := self.shown(name)) is not None}
 
-    def animations(self) -> dict[str, str] | None:
-        """Paths of the animations; None if nothing is known, and unknown monitors are left out."""
+    def animations(self) -> dict[str, str | None] | None:
+        """Paths of the animations, None for a monitor that is unknown and for no answer at all.
+
+        A monitor that is left out has no animation, so unknown ones must be listed.
+        """
         if not self.motion.known:
             return None
-        return {name: item.path for name in self.motion.running if (item := self.animation(name))}
+        playing = {monitor: item.path for monitor, item in self.motion.running.items()}
+        return playing | dict.fromkeys(self._unsettled)
 
     def motion_error(self) -> str:
         """Everything that keeps the state of the animations from being known."""
-        unsettled = getattr(self.motion, "unsettled", {})
+        unsettled = self._unsettled
         return "; ".join(
             [*filter(None, [self.motion.error]), *(f"{name}: {why}" for name, why in unsettled.items())]
         )

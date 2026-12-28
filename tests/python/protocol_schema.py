@@ -152,8 +152,10 @@ def check_metadata(fields):
 
 def check_shown(event):
     active, animations = event["active"], event["animations"]
-    for paths in (active, animations):
-        assert all(type(path) is str for path in (paths or {}).values())
+    assert all(type(path) is str for path in (active or {}).values())
+    for monitor, path in (animations or {}).items():
+        assert path is None or type(path) is str
+        assert path is not None or monitor not in (active or {}), f"{monitor} is unknown"
     if animations is None:
         assert active is None, "without the animations nobody knows what is visible"
     if motion := event.get("motion"):

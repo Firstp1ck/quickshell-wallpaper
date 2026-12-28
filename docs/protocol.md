@@ -58,7 +58,7 @@ python3 -u -B -m backend.helper
 | `id` | string, integer or null | From the request |
 | `monitors` | array | See below. If the query failed, the last known list, with `error` set |
 | `active` | object or null | Monitor name to the canonical path of what is visible, which is the animation where one plays and otherwise the still; `""` means no wallpaper. A connected monitor that is missing here is unknown, or has no wallpaper as far as hyprpaper reports. Null means nothing is known |
-| `animations` | object or null | Monitor name to the canonical path of the GIF or video that plays there; `{}` if none does. Null means the animations could not be queried, and then `active` is null too |
+| `animations` | object or null | Monitor name to the canonical path of the GIF or video that plays there; `{}` if none does. A monitor that is missing here has none. A null path means it is unknown whether one is still visible there, so keep offering `stop_animation`. Null instead of the object means the animations could not be queried at all, and then `active` is null too |
 | `motion` | object | Whether GIFs and videos can be played, checked anew for each `state`: `available` (boolean), `error` (why not, or `""`) and `video_error` (why videos cannot be played although GIFs can, or `""`), both ready to display |
 | `motion_timeout_ms` | integer | Upper limit of any request that involves an animation, for the monitors in this `state`. See [Time limits](#time-limits) |
 | `prefs` | object | See Preferences |
@@ -137,7 +137,7 @@ Videos are probed with the optional host tool `ffprobe`, which also decodes the 
 
 Without animations: 1.5 s per hyprctl call and `max(5.0, 1.5 × monitors + 2.5)` seconds overall, with the last 1.5 s kept for the final query. The monitors are counted before images are decoded and before waiting for the apply lock, so both get the scaled limit; monitors that appear during the wait extend it. Decoding runs in a separate process that is killed when only the last 1.5 s are left. The request then fails with an `error` that names the time limit or the slow file, and nothing is changed. Use the overall limit plus 3 s as the picker's safety timeout.
 
-With animations: `motion_timeout_ms`, which includes checking the files, the wait for the apply lock and all monitors. Use it plus 3 s as the safety timeout for a request that sends a GIF or video, for `stop_animation`, for `undo`, and for every request while `animations` is null or not empty, or a monitor is missing in `active`. The helper picks the limit by what it finds, so a longer safety timeout never slows an ordinary request down.
+With animations: `motion_timeout_ms`, which includes checking the files, the wait for the apply lock and all monitors. Use it plus 3 s as the safety timeout for a request that sends a GIF or video, for `stop_animation`, for `undo`, and for every request while `animations` is null or not empty. The helper picks the limit by what it finds, so a longer safety timeout never slows an ordinary request down.
 
 The apply lock is a file in `XDG_RUNTIME_DIR`. If that is unset or not a directory owned by the user, every apply fails with an `error` saying so.
 
@@ -149,7 +149,7 @@ GIFs and videos are played by the optional `gslapper-qsw` above the still, which
 - A GIF or video leaves the still alone. If it cannot be started, what was visible stays.
 - `random` and `shuffle` leave out candidates that cannot be shown now: GIFs and videos with `fit_mode` `"tile"` or without the renderer, videos without `ffprobe`, and stills while hyprpaper cannot be queried. They fail with the reason if nothing is left. A `shuffle` may mix all kinds.
 - Results are per monitor. One that fails does not affect the others.
-- While it is unknown whether an ending animation is still visible, its monitor is missing in `active` and `animations`, `error` of `state` says why, and nothing on it is `confirmed`.
+- While it is unknown whether an ending animation is still visible, its monitor is null in `animations` and missing in `active`, `error` of `state` says why, and nothing on it is `confirmed`.
 
 #### Undo
 

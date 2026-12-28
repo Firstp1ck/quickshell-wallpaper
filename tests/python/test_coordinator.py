@@ -138,7 +138,8 @@ def test_unsettled_monitor_is_unknown(fake, moving, files):
     moving.on_change = lambda: moving.unsettled.update({"DP-1": "a renderer does not end"})
     outcome = apply_wallpapers({"all": files["v"]}, "cover")
     assert statuses(outcome) == {"DP-1": "unconfirmed", "DP-2": "confirmed"}
-    assert outcome.after == outcome.animations == {"DP-2": files["v"]}
+    assert outcome.after == {"DP-2": files["v"]}
+    assert outcome.animations == {"DP-1": None, "DP-2": files["v"]}
     assert "does not end" in outcome.results[0].error
 
     outcome = apply_wallpapers({"all": files["b"]}, "cover")
@@ -149,6 +150,7 @@ def test_unsettled_monitor_is_unknown(fake, moving, files):
     outcome = stop_animation("all")
     assert moving.calls[-1] == ("stop", "DP-1")
     assert statuses(outcome) == {"DP-1": "unconfirmed"} and "does not end" in outcome.error_text()
+    assert "DP-1" not in moving.running and outcome.animations == {"DP-1": None}
 
     moving.unsettled.clear()
     assert apply_wallpapers({"DP-1": files["a"]}, "cover").ok
@@ -352,7 +354,7 @@ def test_helper_reports_animations(fake, moving, files, monkeypatch):
     assert state["motion_timeout_ms"] == layers.motion_timeout_ms(2)
     moving.unsettled = {"DP-1": "does not end"}
     state = request(cmd="refresh")
-    assert state["active"] == {"DP-2": files["b"]} and state["animations"] == {}
+    assert state["active"] == {"DP-2": files["b"]} and state["animations"] == {"DP-1": None}
     assert state["error"] == "Animations: DP-1: does not end"
     moving.unsettled = {}
     moving.status_error = "no answer"

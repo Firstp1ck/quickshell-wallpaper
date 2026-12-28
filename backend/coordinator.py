@@ -111,7 +111,7 @@ class ApplyOutcome:
         return self.seen_after.active()
 
     @property
-    def animations(self) -> dict[str, str] | None:
+    def animations(self) -> dict[str, str | None] | None:
         return self.seen_after.animations()
 
     @property
