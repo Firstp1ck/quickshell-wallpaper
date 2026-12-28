@@ -246,8 +246,10 @@ case $command in
         arguments=("${@:2}")
         # The backend runs in the checkout, where a relative path would mean another file.
         if [[ $command == apply && -n $3 && $3 != /* ]]; then arguments[1]=$PWD/$3; fi
+        # argparse rejects even a bare -- for a command without positional arguments.
+        if [[ $command != restore ]]; then arguments=(-- "${arguments[@]}"); fi
         status=0
-        (cd -- "$root" && exec python3 -B -m backend.cli "$command" "${media[@]}" -- "${arguments[@]}") || status=$?
+        (cd -- "$root" && exec python3 -B -m backend.cli "$command" "${media[@]}" "${arguments[@]}") || status=$?
         ((status == 0)) || exit "$status"
         # In the background and without the output of the caller, who must not wait for a picker that hangs.
         (call refresh) </dev/null >/dev/null 2>&1 &

@@ -365,6 +365,20 @@ def test_stop_animation_refreshes_a_running_picker(desk):
     assert status == 1 and "found" in errors
 
 
+def test_restore_in_a_new_session(desk):
+    a, b = desk.image("a.png"), desk.image("b.png", "blue")
+    assert desk.run("start")[0] == 0
+    assert desk.run("restore") == (0, "No wallpaper was saved yet\n", "")
+    assert desk.run("apply", "DP-1", a, "contain")[0] == 0
+    assert desk.run("apply", "DP-2", b, "tile")[0] == 0
+    desk.hyprctl.write_text(json.dumps({**json.loads(desk.hyprctl.read_text()), "active": {}}))
+    wait_until(lambda: refreshes(desk) == 3)
+    # Each monitor is reported once.
+    assert desk.run("restore") == (0, "Restored a.png to DP-1 (Contain); Restored b.png to DP-2 (Tile)\n", "")
+    assert desk.active == {"DP-1": a, "DP-2": b}
+    wait_until(lambda: refreshes(desk) == 4)
+
+
 def test_a_picker_that_hangs_does_not_delay_a_wallpaper(desk):
     path = desk.image("a.png")
     desk.set("instance", "closed")
@@ -409,7 +423,7 @@ def test_the_exit_status_of_the_backend_is_kept(desk):
         (["random", "--media", "still", ""], "random|--media|still|--|"),
         (["stop-animation"], "stop-animation|--"),
         (["stop-animation", "-weird"], "stop-animation|--|-weird"),
-        (["restore"], "restore|--"),
+        (["restore"], "restore"),
     ):
         assert desk.run(*arguments) == (7, f"{ROOT}|-B|-m|backend.cli|{forwarded}|", "")
 

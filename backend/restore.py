@@ -47,11 +47,13 @@ def restore() -> ApplyOutcome:
         if not waiting or time.monotonic() >= deadline:
             break
         time.sleep(POLL_SECONDS)
+    # The last attempt covers only the stills that it repeated.
+    outcome.results = list(results.values())
     final = outcome
     if any(row.animation for row in saved.values()):
         final = _apply(_animation_planner)
         final.error = "; ".join(dict.fromkeys(filter(None, [outcome.error, final.error]))) or None
-    final.results = [*results.values(), *final.results]
+        final.results = [*outcome.results, *final.results]
     if not final.results and final.error is None:
         final.notes = ["No wallpaper is saved for the connected monitors"]
     return final
