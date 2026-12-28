@@ -24,7 +24,7 @@ class LayerChange:
     none can be restored. ``still_after`` is the path observed afterwards, or
     None if unknown. ``wrote_still`` is whether the app replaced the still, and
     not some other program. ``uncertain`` means that an undo has tried to restore
-    the animation and could not observe the result.
+    the animation and did not see it afterwards.
     """
 
     still_before: Assignment | None
@@ -235,9 +235,18 @@ class _Attempt:
         if restores_still and current is None:
             plan.postponed[monitor] = observation.still_error
             return
+        playing = observation.animation(monitor)
+        # An undo can have tried already, so this may not be what the entry says.
+        seen = replace(change, animation_after=playing)
+        hidden = playing is not None and playing.visible is False
+        # The still is visible then. Starting the animation again must not cover a foreign one.
+        foreign = None not in (current, change.still_after) and current != change.still_after
+        if hidden and prior == playing and foreign:
+            plan.skipped[monitor] = "its wallpaper was changed since"
+            return
         start = None
         try:
-            if prior is not None and prior != observation.animation(monitor):
+            if prior is not None and (prior != playing or hidden):
                 start = checker.check(prior.path, prior.fit_mode)
         # Comes first, because it is a kind of WallpaperValidationError that may pass.
         except (MediaUnavailableError, ApplyDeadlineError) as error:
@@ -245,8 +254,12 @@ class _Attempt:
             return
         except WallpaperValidationError as error:
             plan.skipped[monitor] = str(error)
-            self.unusable[monitor] = change
+            self.unusable[monitor] = seen
             return
+        unseen = ""
+        if start is None and playing is not None and prior == playing and playing.visible is None:
+            reason = observation.motion.error or "the compositor did not answer"
+            unseen = f"it is unknown whether the animation is shown: {reason}"
         # A still that another program set meanwhile stays.
         if restores_still and current == change.still_after:
             try:
@@ -255,10 +268,13 @@ class _Attempt:
                 plan.postponed[monitor] = str(error)
                 return
             except WallpaperValidationError as error:
-                if prior == observation.animation(monitor):
+                if unseen:
+                    plan.postponed[monitor] = unseen
+                    return
+                if start is None and prior == playing:
                     # The still was all that was left to restore.
                     plan.skipped[monitor] = str(error)
-                    self.unusable[monitor] = replace(change, animation_after=prior)
+                    self.unusable[monitor] = seen
                     return
                 plan.notes.append(f"The earlier still of {monitor} cannot be restored: {error}")
         if start is not None:
@@ -270,6 +286,8 @@ class _Attempt:
             plan.assignments[monitor] = still
         elif prior is None:
             plan.releases.append(monitor)
+        elif unseen:
+            plan.postponed[monitor] = unseen
         elif start is None:
             plan.skipped[monitor] = (
                 "its wallpaper was changed since" if restores_still else "it was restored already"
@@ -292,7 +310,10 @@ class _Attempt:
         has_still = monitor in self.planned.beneath or isinstance(assignment, Assignment)
         still_done = not has_still or monitor in outcome.accepted | outcome.preserved
         animation = outcome.animations_left.get(monitor, change.animation_after)
-        uncertain = bool(after.doubt(monitor))
+        now = after.animation(monitor)
+        # Equal animations can differ in whether they are visible.
+        unseen = now is not None and now == change.animation_before and now.visible is not True
+        uncertain = bool(after.doubt(monitor)) or unseen
         if still_done and animation == change.animation_before and not uncertain:
             return None
         return replace(

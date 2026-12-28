@@ -34,7 +34,7 @@ python3 -u -B -m backend.helper
 | `apply` | `request_id`, `target`, `path`, `fit_mode` | `apply_result`. `path` can be a still, a GIF or a video |
 | `random` | `request_id`, `target`, `candidates`, `fit_mode` | `apply_result`. One wallpaper for the whole target, avoiding what is already shown when possible. Undecodable candidates are skipped until a usable one is found or the time limit is reached; `error` says which of the two ended an unsuccessful search. Send GIFs and videos only if they may be picked; see [Animations](#animations). |
 | `shuffle` | `request_id`, `candidates`, `fit_mode` | `apply_result`. A different wallpaper per connected monitor while there are enough. Skips undecodable candidates like `random`. If time runs out after at least one was found, those are applied and `summary` says so. |
-| `stop_animation` | `request_id`, `target` | `apply_result`. Ends the animation, which reveals the still below. Succeeds if none was playing, and works without hyprpaper. `all` also ends what is left on a monitor that was disconnected, so `per_monitor` can name one that is not in `monitors` |
+| `stop_animation` | `request_id`, `target` | `apply_result`. Ends the animation, which reveals the still below. Succeeds if none was playing, and works without hyprpaper. `all` also ends what is left on a monitor that was disconnected, so `per_monitor` can name one that is not in `monitors`. If the animations could not be queried before, `all` ends every one there is, and `ok` is false unless that was confirmed |
 | `undo` | `request_id` | `apply_result` |
 | `set_prefs` | `patch`, `id?` | `prefs_updated`, or `error` if any entry is invalid. A patch is applied completely or not at all. |
 | `toggle_favorite` | `path`, `id?` | `prefs_updated` |
@@ -165,7 +165,7 @@ With animations an entry holds both layers of a monitor, the still and the anima
 
 - Undo restores the earlier animation, the earlier still below it, or both. It touches the still only if this helper changed it and nobody else has since, so a wallpaper set by another program stays, also one that appears while the earlier animation starts.
 - If the visible wallpaper was changed since, or the animation that Undo would end has already ended, the monitor is `skipped` and dropped.
-- It is `failed` and stays for a retry if the renderer or `ffprobe` is missing, a check takes too long, or the state is unknown. If only one layer could be restored, the retry covers the other one.
+- It is `failed` and stays for a retry if the renderer or `ffprobe` is missing, a check takes too long, or the state is unknown. If only one layer could be restored, the retry covers the other one. An animation counts as restored only once its layer is seen on the monitor. The retry starts one again that runs without being shown, unless the still was changed since.
 - If the earlier GIF or video can never be shown again, or an unusable still is all that is left to restore, the monitor is `skipped`, and the next Undo goes back to the wallpaper before that.
 
 ### `prefs_updated`

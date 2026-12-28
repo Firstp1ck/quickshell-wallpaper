@@ -15,7 +15,7 @@ from backend import cli, coordinator, hyprpaper, layers, motion
 from backend.coordinator import apply_plan, apply_wallpapers, stop_animation
 from backend.hyprpaper import Budget
 from backend.media import MediaUnavailableError
-from backend.motion import MotionCapability, MotionStatus
+from backend.motion import MotionBatch, MotionCapability, MotionStatus
 from backend.raster import WallpaperValidationError
 from backend.undo import ApplySession
 
@@ -504,3 +504,46 @@ def test_apply_to_all_leaves_disconnected_monitors_alone(fake, moving, files):
     moving.play("DP-9", files["g"])
     outcome = apply_wallpapers({"all": files["v"]}, "cover")
     assert set(statuses(outcome)) == {"DP-1", "DP-2"} and moving.names["DP-9"] == "g.gif"
+
+
+@pytest.mark.parametrize("connected", [["DP-1"], []])
+def test_stop_all_after_a_failed_look_includes_disconnected_monitors(
+    fake, moving, files, connected
+):
+    fake.set(monitors=[monitor(name) for name in connected], active={"DP-1": files["a"]})
+    moving.play("DP-8", files["g"])
+    moving.status_error = "no answer"
+    moving.on_change = lambda: setattr(moving, "status_error", "")
+    outcome = stop_animation("all")
+    assert moving.running == {} and outcome.ok, outcome.error_text()
+    assert statuses(outcome) == dict.fromkeys([*connected, "DP-8"], "confirmed")
+    assert "Stopped the animation on DP-8 (not connected)" in outcome.summary()
+
+
+@pytest.mark.parametrize("connected", [["DP-1"], []])
+@pytest.mark.parametrize("seen", [True, False])
+def test_stop_all_never_hides_what_it_could_not_end(
+    fake, moving, files, monkeypatch, connected, seen
+):
+    fake.set(monitors=[monitor(name) for name in connected], active={"DP-1": files["a"]})
+    moving.play("DP-8", files["g"])
+    moving.status_error = "no answer"
+
+    def lost(monitors, deadline):
+        if seen:
+            moving.status_error = ""
+        return MotionBatch({}, "the stop got no answer")
+
+    monkeypatch.setattr(motion, "stop_motion", lost)
+    outcome = stop_animation("all")
+    assert not outcome.ok and "the stop got no answer" in outcome.error_text()
+    assert "Stopped" not in outcome.summary()
+    if seen:
+        assert statuses(outcome)["DP-8"] == "failed"
+
+
+def test_stop_all_without_monitors_and_animations_after_a_failed_look(fake, moving):
+    fake.set(monitors=[])
+    moving.status_error = "no answer"
+    moving.on_change = lambda: setattr(moving, "status_error", "")
+    assert stop_animation("all").error == "No connected monitors were found"

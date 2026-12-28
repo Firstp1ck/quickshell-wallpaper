@@ -8,6 +8,8 @@ from conftest import ROOT, monitor
 from PIL import Image
 from test_motion_supervisor import desk  # noqa: F401  (a fixture)
 
+from backend import motion
+from backend.motion import MotionStatus
 from backend.undo import ApplySession
 
 
@@ -67,3 +69,20 @@ def test_cli_commands_share_one_supervisor(desk, wallpapers, walls, monkeypatch)
     assert desk.names().keys() == {"eDP-1"}
     assert cli("stop-animation") == "Stopped the animation on eDP-1 (now shows a.png)\n"
     assert desk.names() == {}
+
+
+@pytest.mark.parametrize("connected", [["DP-1"], []])
+def test_stop_all_finds_disconnected_monitors_after_a_failed_look(
+    desk, fake, wallpapers, monkeypatch, connected  # noqa: F811
+):
+    session = ApplySession()
+    assert session.apply("eDP-1", wallpapers["g"], "cover").ok
+    fake.set(monitors=[monitor(name) for name in connected])
+    answers = [MotionStatus(None, "no answer")]
+    look = motion.motion_status
+    monkeypatch.setattr(
+        motion, "motion_status", lambda limit: answers.pop() if answers else look(limit)
+    )
+    outcome = session.stop_animation("all")
+    assert outcome.ok and desk.names() == {}, outcome.error_text()
+    assert "Stopped the animation on eDP-1 (not connected)" in outcome.summary()

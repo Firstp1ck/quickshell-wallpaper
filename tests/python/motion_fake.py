@@ -31,6 +31,7 @@ class FakeMotion:
         self.fail_stop = {}
         self.invalid = {}  # path to the exception that its check raises
         self.on_change = lambda: None
+        self.on_look = lambda number: None  # called with 1 for the first look
         self.calls = []
         self.deadlines = []  # of the looks
         # The real one rejects the long temporary directories of pytest.
@@ -50,6 +51,7 @@ class FakeMotion:
 
     def status(self, deadline=None):
         self.deadlines.append(deadline)
+        self.on_look(len(self.deadlines))
         if self.status_error:
             return MotionStatus(None, self.status_error)
         return self.actual()
@@ -78,8 +80,10 @@ class FakeMotion:
         return self.judge(files, request, before, self.fail_start)
 
     def stop(self, monitors, deadline):
-        self.calls.append(("stop", *monitors))
+        self.calls.append(("stop", *(["everything"] if monitors is None else monitors)))
         before = self.actual()
+        if monitors is None:
+            monitors = [*before.running, *before.unsettled]
         for monitor in monitors:
             if not self.fail_stop.get(monitor):
                 self.running.pop(monitor, None)

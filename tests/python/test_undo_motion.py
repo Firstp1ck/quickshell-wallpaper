@@ -365,3 +365,120 @@ def test_unusable_still_after_an_unknown_restart(fake, moving, session, files):
     os.unlink(files["a"])
     assert "Cannot read" in session.undo().error_text() and session.undo_depth == 1
     assert undo(session, 0).after == {"DP-1": files["b"]} and moving.running == {}
+
+
+# Restored layers that are not seen, and outputs that were unsettled ----------
+
+
+def restore_only_the_animation(fake, session, files):
+    """Leave an entry that still has to put a.png back below g.gif, and one below it."""
+    apply(session, files["g"])
+    apply(session, files["b"])
+    fake.behave(wallpaper={"mode": "error"})
+    assert not session.undo().ok and session.undo_depth == 2
+    fake.behave()
+
+
+def show(moving, visible):
+    moving.play("DP-1", moving.running["DP-1"].path, visible=visible)
+
+
+def retry_with_last_look(moving, session, visible):
+    first = len(moving.deadlines)
+    moving.on_look = lambda number: show(moving, visible) if number == first + 2 else None
+    outcome = session.undo()
+    moving.on_look = lambda number: None
+    assert outcome.results[0].status == "failed" and session.undo_depth == 2
+
+
+def test_restored_animation_of_unknown_visibility_stays_for_a_retry(fake, moving, session, files):
+    restore_only_the_animation(fake, session, files)
+    retry_with_last_look(moving, session, None)
+    assert fake.active == {"DP-1": files["a"]}
+    # Still unknown: neither restored nor a reason to go on to the older entry.
+    outcome = session.undo()
+    assert outcome.results[0].status == "failed" and "unknown" in outcome.error_text()
+    assert session.undo_depth == 2 and moving.names == {"DP-1": "g.gif"}
+    show(moving, True)
+    assert "restored already" in session.undo().error_text() and session.undo_depth == 1
+    assert undo(session, 0).after == {"DP-1": files["a"]}
+
+
+def test_restored_animation_that_is_invisible_is_started_again(fake, moving, session, files):
+    restore_only_the_animation(fake, session, files)
+    retry_with_last_look(moving, session, False)
+    moving.fail_start = {"DP-1": "crashed"}
+    assert not session.undo().ok and session.undo_depth == 2
+    moving.fail_start = {}
+    assert undo(session, 1).after == {"DP-1": files["g"]}
+    assert undo(session, 0).after == {"DP-1": files["a"]} and moving.running == {}
+
+
+@pytest.mark.parametrize("visible", [None, False])
+def test_restart_that_is_not_seen_stays_for_a_retry(moving, session, files, visible):
+    apply(session, files["g"])
+    apply(session, files["b"])
+    moving.on_change = lambda: show(moving, visible)
+    assert not session.undo().ok and session.undo_depth == 2
+    moving.on_change = lambda: None
+    if visible is None:
+        show(moving, True)
+        assert "restored already" in session.undo().error_text() and session.undo_depth == 1
+    else:
+        undo(session, 1)
+    assert undo(session, 0).after == {"DP-1": files["a"]}
+
+
+def test_restart_does_not_cover_a_still_set_meanwhile(fake, moving, session, files):
+    restore_only_the_animation(fake, session, files)
+    retry_with_last_look(moving, session, False)
+    fake.set(active={"DP-1": files["c"]})
+    starts = len(moving.calls)
+    outcome = session.undo()
+    assert outcome.results[0].status == "skipped" and "changed since" in outcome.error_text()
+    assert len(moving.calls) == starts and outcome.after == {"DP-1": files["c"]}
+
+
+def test_unusable_still_waits_until_the_animation_is_seen(fake, moving, session, files):
+    restore_only_the_animation(fake, session, files)
+    os.unlink(files["a"])
+    show(moving, None)
+    assert session.undo().results[0].status == "failed" and session.undo_depth == 2
+    show(moving, True)
+    assert "Cannot read" in session.undo().error_text() and session.undo_depth == 1
+
+
+def settle(moving):
+    """Let the next change end what was left of an earlier animation as well."""
+    judge = moving.judge
+
+    def settled(*args):
+        moving.unsettled = {}
+        return judge(*args)
+
+    moving.judge = settled
+
+
+@pytest.mark.parametrize("action", ["stop", "stop all", "still", "animation"])
+def test_change_of_an_unsettled_monitor_can_be_undone(fake, moving, session, files, action):
+    moving.play("DP-1", files["g"], "contain")
+    moving.unsettled = {"DP-1": "the previous animation is still being removed"}
+    settle(moving)
+    if action.startswith("stop"):
+        outcome = session.stop_animation("all" if action == "stop all" else "DP-1")
+        assert outcome.ok and outcome.summary().startswith("Stopped the animation on DP-1")
+    else:
+        apply(session, files["b" if action == "still" else "v"])
+    assert session.undo_depth == 1
+    assert undo(session, 0).after == {"DP-1": files["g"]}
+    assert moving.running["DP-1"].fit_mode == "contain" and fake.active == {"DP-1": files["a"]}
+
+
+def test_undo_after_an_unsettled_stop_keeps_a_still_set_meanwhile(fake, moving, session, files):
+    moving.play("DP-1", files["g"])
+    moving.unsettled = {"DP-1": "still being removed"}
+    settle(moving)
+    assert session.stop_animation("DP-1").ok
+    fake.set(active={"DP-1": files["c"]})
+    assert "changed since" in session.undo().error_text()
+    assert moving.running == {} and fake.active == {"DP-1": files["c"]}

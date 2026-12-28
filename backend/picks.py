@@ -67,6 +67,7 @@ class Plan:
     the still alone. ``beneath`` are stills to restore under an animation, after
     the one assigned to that monitor started. ``postponed`` could not be
     attempted for a reason that may pass; ``skipped`` never will be.
+    ``releases_all`` adds every animation that turns up elsewhere to ``releases``.
     """
 
     assignments: dict[str, Checked] = field(default_factory=dict)
@@ -74,6 +75,7 @@ class Plan:
     notes: list[str] = field(default_factory=list)
     chosen_path: str | None = None
     releases: list[str] = field(default_factory=list)
+    releases_all: bool = False
     beneath: dict[str, Beneath] = field(default_factory=dict)
     postponed: dict[str, str] = field(default_factory=dict)
     renderer: str = ""

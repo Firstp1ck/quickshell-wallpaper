@@ -247,13 +247,14 @@ class _Change:
         self.errors: dict[str, str | None] = {}
         self.stopped = MotionBatch({})
         self.started = MotionBatch({})
+        self.stops_unseen = False
 
     def _may_play(self, monitor: str) -> bool:
         return bool(self.before.doubt(monitor)) or self.before.animation(monitor) is not None
 
     def run(self) -> None:
         plan = self.plan
-        has_motion = bool(self.files or plan.releases or plan.beneath)
+        has_motion = bool(self.files or plan.releases or plan.releases_all or plan.beneath)
         if self.stills and self.before.stills is None and not has_motion:
             raise HyprctlError(self.before.still_error)
         if has_motion or self.covered:
@@ -268,7 +269,10 @@ class _Change:
             ending += [
                 m for m in self.covered if self.judge_still(m, stills).status != "failed"
             ]
-        if ending:
+        # Only the animation process can name those on disconnected monitors.
+        self.stops_unseen = plan.releases_all and not self.before.motion.known
+        if ending or self.stops_unseen:
+            ending = None if self.stops_unseen else ending
             self.stopped = motion.stop_motion(ending, self.motion_deadline(motion.stop_seconds()))
         if self.files:
             limit = self.motion_deadline(motion.start_seconds(len(self.files)))
@@ -287,11 +291,18 @@ class _Change:
             if after.still(monitor) == still.path
             and (self.errors[monitor] is None or self.before.still(monitor) != still.path)
         }
+        releases = plan.releases
+        if plan.releases_all:
+            left = after.animations() or {}
+            releases = list(dict.fromkeys([*releases, *self.stopped.results, *left]))
+            if not releases:
+                reason = self.stopped.error or after.motion_error()
+                raise WallpaperError(reason or "No connected monitors were found")
         self.outcome.results = [
             *(self.judge_visible_still(m) for m in self.stills),
             *(self.judge_animation(m) for m in self.files),
             *(self.judge_beneath(m) for m in plan.beneath if m not in self.files),
-            *(self.judge_release(m) for m in plan.releases),
+            *(self.judge_release(m) for m in releases),
             *(MonitorResult(m, "failed", error=reason) for m, reason in plan.postponed.items()),
             *(MonitorResult(m, "skipped", error=reason) for m, reason in plan.skipped.items()),
         ]
@@ -320,11 +331,13 @@ class _Change:
             self.outcome.preserved.add(monitor)
 
     def recall_animations(self) -> None:
-        """Complete a failed first look with what the change itself found playing."""
-        if self.before.motion.known:
-            return
+        """Complete the first look, where it was in doubt, with what the change itself found."""
         results = {**self.stopped.results, **self.started.results}
-        recalled = {m: result.previous for m, result in results.items() if result.previous}
+        recalled = {
+            monitor: result.previous
+            for monitor, result in results.items()
+            if result.previous and self.before.doubt(monitor)
+        }
         self.before = self.outcome.seen_before = replace(self.before, recalled=recalled)
 
     def motion_deadline(self, seconds: float) -> float:
@@ -470,7 +483,8 @@ class _Change:
         after = self.outcome.seen_after
         stopped = self.stopped.results.get(monitor)
         doubt, animation = after.doubt(monitor), after.animation(monitor)
-        stop_ok = stopped is None or stopped.ok
+        # Without a result of its own, a monitor shares the failure of a stop that named none.
+        stop_ok = stopped.ok if stopped else not (self.stops_unseen and self.stopped.error)
         status, error = "confirmed", None
         if doubt or animation is not None or not stop_ok:
             status = "failed" if animation or (doubt and not stop_ok) else "unconfirmed"
@@ -549,12 +563,13 @@ def stop_animation(target: str) -> ApplyOutcome:
         monitors = resolve_targets(target, snapshot.names) if snapshot.names else []
         if target == ALL_MONITORS:
             monitors = list(dict.fromkeys([*monitors, *(seen.animations() or {})]))
-        if not monitors:
+        # If the look failed, the stop itself still finds what plays on disconnected monitors.
+        if not monitors and (target != ALL_MONITORS or seen.motion.known):
             raise WallpaperError("No connected monitors were found")
         playing = [name for name in monitors if seen.doubt(name) or seen.animation(name)]
         if target == ALL_MONITORS and playing:
             monitors = playing
-        return Plan(releases=monitors)
+        return Plan(releases=monitors, releases_all=target == ALL_MONITORS)
 
     budget = Budget()
     # Before the wait for the lock, which another action with animations can hold for long.
