@@ -76,6 +76,10 @@ ANSWER_GRACE = 1.0
 RECONCILE_SECONDS = 4.0
 # `quickshell-wallpaper stop` ends every process with this variable, but animations outlive the picker.
 PICKER_MARK = "QUICKSHELL_WALLPAPER_START"
+# A link, because the AppImage does not contain the guide.
+RENDERER_GUIDE = (
+    "https://github.com/Firstp1ck/quickshell-wallpaper/blob/main/packaging/gslapper/README.md"
+)
 
 
 @dataclass(frozen=True)
@@ -186,7 +190,7 @@ def _find_renderer() -> str:
     if not found:
         raise MotionError(
             f"Animated wallpapers need {RENDERER}, which was not found. "
-            "An unmodified gslapper cannot replace it. See packaging/gslapper/README.md"
+            f"An unmodified gslapper cannot replace it. See {RENDERER_GUIDE}"
         )
     renderer = os.path.abspath(found)
     try:
@@ -196,7 +200,7 @@ def _find_renderer() -> str:
     if answer.returncode != 0 or answer.stdout != CAPABILITY:
         raise MotionError(
             f"{renderer} is not a compatible build: it does not report "
-            f"{CAPABILITY.decode().strip()}. See packaging/gslapper/README.md"
+            f"{CAPABILITY.decode().strip()}. See {RENDERER_GUIDE}"
         )
     return renderer
 

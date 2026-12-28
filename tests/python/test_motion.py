@@ -50,6 +50,9 @@ def make_gif(walls):
     return make
 
 
+GUIDE = "https://github.com/Firstp1ck/quickshell-wallpaper/blob/main/packaging/gslapper/README.md"
+
+
 def test_accepts_only_the_exact_renderer_marker(monkeypatch):
     found = motion_capability()
     assert found.available and os.path.isabs(found.renderer) and not found.error
@@ -57,7 +60,7 @@ def test_accepts_only_the_exact_renderer_marker(monkeypatch):
     monkeypatch.setenv("FAKE_QSW_CAPABILITY", "qsw-exact-v10")
     refused = motion_capability()
     assert not refused.available
-    assert "does not report qsw-exact-v1" in refused.error
+    assert "does not report qsw-exact-v1" in refused.error and GUIDE in refused.error
 
 
 def test_an_unmodified_gslapper_is_no_fallback(monkeypatch, tmp_path):
@@ -66,7 +69,7 @@ def test_an_unmodified_gslapper_is_no_fallback(monkeypatch, tmp_path):
     monkeypatch.setenv("PATH", str(tmp_path))
     capability = motion_capability()
     assert not capability.available
-    assert "gslapper-qsw" in capability.error
+    assert "gslapper-qsw" in capability.error and GUIDE in capability.error
 
 
 def test_a_missing_ffprobe_limits_videos_only(monkeypatch, tmp_path):
