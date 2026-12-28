@@ -34,7 +34,7 @@ python3 -u -B -m backend.helper
 | `apply` | `request_id`, `target`, `path`, `fit_mode` | `apply_result`. `path` can be a still, a GIF or a video |
 | `random` | `request_id`, `target`, `candidates`, `fit_mode` | `apply_result`. One wallpaper for the whole target, avoiding what is already shown when possible. Undecodable candidates are skipped until a usable one is found or the time limit is reached; `error` says which of the two ended an unsuccessful search. Send GIFs and videos only if they may be picked; see [Animations](#animations). |
 | `shuffle` | `request_id`, `candidates`, `fit_mode` | `apply_result`. A different wallpaper per connected monitor while there are enough. Skips undecodable candidates like `random`. If time runs out after at least one was found, those are applied and `summary` says so. |
-| `stop_animation` | `request_id`, `target` | `apply_result`. Ends the animation, which reveals the still below. Succeeds if none was playing, and works without hyprpaper |
+| `stop_animation` | `request_id`, `target` | `apply_result`. Ends the animation, which reveals the still below. Succeeds if none was playing, and works without hyprpaper. `all` also ends what is left on a monitor that was disconnected, so `per_monitor` can name one that is not in `monitors` |
 | `undo` | `request_id` | `apply_result` |
 | `set_prefs` | `patch`, `id?` | `prefs_updated`, or `error` if any entry is invalid. A patch is applied completely or not at all. |
 | `toggle_favorite` | `path`, `id?` | `prefs_updated` |
@@ -129,8 +129,8 @@ Videos are probed with the optional host tool `ffprobe`, which also decodes the 
 `per_monitor` entries have `monitor`, `ok`, `status`, `requested_path`, `observed_path`, `fit_mode`, `changed` and `error`. `observed_path` is what is visible afterwards, null if unknown. Where an animation was only ended, `requested_path` and `fit_mode` are null. `status` is one of:
 
 - `confirmed`: the command succeeded, and the request is visible afterwards. For a still, `listactive` shows its path and no animation is on the monitor, not even one that was started for another. For a GIF or video, the compositor lists its layer on this monitor. The only status with `ok: true`.
-- `unconfirmed`: the wallpaper changed as requested, but the command failed or timed out, or a part of the request is missing or could not be observed.
-- `failed`: anything else.
+- `unconfirmed`: the wallpaper changed as requested, but the command failed or timed out, or a part of the request is missing or could not be observed. For a GIF or video this includes a started one whose layer could not be checked.
+- `failed`: anything else, such as a GIF or video that runs but is not shown on this monitor.
 - `skipped`: only for undo. The monitor is disconnected, the earlier file is missing, corrupt or too large, or the monitor was changed since; paths are null.
 
 #### Time limits
@@ -166,7 +166,7 @@ With animations an entry holds both layers of a monitor, the still and the anima
 - Undo restores the earlier animation, the earlier still below it, or both. It touches the still only if this helper changed it and nobody else has since, so a wallpaper set by another program stays, also one that appears while the earlier animation starts.
 - If the visible wallpaper was changed since, or the animation that Undo would end has already ended, the monitor is `skipped` and dropped.
 - It is `failed` and stays for a retry if the renderer or `ffprobe` is missing, a check takes too long, or the state is unknown. If only one layer could be restored, the retry covers the other one.
-- If the earlier file can never be shown again, it is dropped, and the next Undo goes back to the wallpaper before that.
+- If the earlier GIF or video can never be shown again, or an unusable still is all that is left to restore, the monitor is `skipped`, and the next Undo goes back to the wallpaper before that.
 
 ### `prefs_updated`
 

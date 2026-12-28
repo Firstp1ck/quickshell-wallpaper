@@ -42,6 +42,7 @@ from backend.picks import (
     Plan,
     Planner,
     Snapshot,
+    budget_for,
     is_motion,
     random_planner,
     resolve_targets,
@@ -54,6 +55,7 @@ __all__ = [
     "MonitorResult",
     "apply_plan",
     "apply_wallpapers",
+    "budget_for",
     "random_planner",
     "rejected",
     "shuffle_planner",
@@ -97,6 +99,7 @@ class ApplyOutcome:
     notes: list[str] = field(default_factory=list)
     chosen_path: str | None = None
     error: str | None = None
+    connected: list[str] = field(default_factory=list)
     # Stills sent to hyprpaper, whether or not that worked.
     written: dict[str, Assignment] = field(default_factory=dict)
     # Those of them that hyprpaper took. An unchanged path alone is no evidence for a new fit mode.
@@ -161,7 +164,9 @@ class ApplyOutcome:
             return f"No animation is playing on {result.monitor} now"
         if not result.changed:
             return f"No animation was playing on {result.monitor}"
-        if result.observed_path is None:
+        if result.monitor not in self.connected:
+            now = "not connected"
+        elif result.observed_path is None:
             now = "the wallpaper below it is unknown"
         else:
             now = f"now shows {os.path.basename(result.observed_path) or 'no wallpaper'}"
@@ -208,7 +213,9 @@ def _apply_locked(
     if not monitors and not allow_no_monitors:
         raise WallpaperError("No connected monitors were found")
     budget.scale_to(len(monitors))
-    status = observe_motion()
+    outcome.connected = [monitor.name for monitor in monitors]
+    # Leaves time for both listactive queries, before and after the change.
+    status = observe_motion(budget.deadline - 2 * budget.call_timeout)
     if monitors:
         try:
             before = Observation(get_active(budget.next_call_timeout()), status)
@@ -400,13 +407,18 @@ class _Change:
         matches = now == wanted and now.visible is True
         changed = self.visibly_changed(monitor)
         reason = started.error or self.started.error
+        doubt = after.doubt(monitor)
+        if now == wanted and now.visible is None:
+            doubt = after.motion.error or "the compositor did not answer"
         if matches and started.ok:
             status, error = "confirmed", None
         elif matches and changed:
             status, error = "unconfirmed", f"changed without confirmation ({reason})"
-        elif started.ok and after.doubt(monitor):
+        elif started.ok and doubt:
             status = "unconfirmed"
-            error = f"started, but it is unknown whether it is shown ({after.doubt(monitor)})"
+            error = f"started, but it is unknown whether it is shown ({doubt})"
+        elif started.ok and now is not None:
+            status, error = "failed", f"The animation runs, but it is not shown on {monitor}"
         elif started.ok:
             status = "failed"
             error = after.motion.ended.get(monitor) or "The animation ended right after it started"
@@ -528,12 +540,17 @@ def apply_wallpapers(
 def stop_animation(target: str) -> ApplyOutcome:
     """End the app's animation on a monitor or on ``"all"``, which reveals the still there.
 
-    Works without hyprpaper, and succeeds if nothing was playing.
+    Works without hyprpaper, and succeeds if nothing was playing. ``"all"`` includes
+    monitors that were disconnected, as long as something is left of their animations.
     """
 
     def planner(snapshot: Snapshot, _budget: Budget) -> Plan:
-        monitors = resolve_targets(target, snapshot.names)
         seen = snapshot.observation
+        monitors = resolve_targets(target, snapshot.names) if snapshot.names else []
+        if target == ALL_MONITORS:
+            monitors = list(dict.fromkeys([*monitors, *(seen.animations() or {})]))
+        if not monitors:
+            raise WallpaperError("No connected monitors were found")
         playing = [name for name in monitors if seen.doubt(name) or seen.animation(name)]
         if target == ALL_MONITORS and playing:
             monitors = playing
@@ -542,4 +559,4 @@ def stop_animation(target: str) -> ApplyOutcome:
     budget = Budget()
     # Before the wait for the lock, which another action with animations can hold for long.
     allow_motion(budget)
-    return apply_plan(planner, budget)
+    return apply_plan(planner, budget, allow_no_monitors=True)

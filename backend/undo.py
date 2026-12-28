@@ -67,12 +67,11 @@ class ApplySession:
 
     def random(self, target: str, candidates: list[str], fit_mode: str) -> ApplyOutcome:
         planner = coordinator.random_planner(candidates, target, fit_mode)
-        return self._remember(coordinator.apply_plan(planner))
+        return self._remember(coordinator.apply_plan(planner, coordinator.budget_for(candidates)))
 
     def shuffle(self, candidates: list[str], fit_mode: str) -> ApplyOutcome:
-        return self._remember(
-            coordinator.apply_plan(coordinator.shuffle_planner(candidates, fit_mode))
-        )
+        planner = coordinator.shuffle_planner(candidates, fit_mode)
+        return self._remember(coordinator.apply_plan(planner, coordinator.budget_for(candidates)))
 
     def stop_animation(self, target: str) -> ApplyOutcome:
         return self._remember(coordinator.stop_animation(target))
@@ -139,8 +138,8 @@ class ApplySession:
             left = attempt.left_over(result, outcome)
             if left is not None:
                 remaining[result.monitor] = left
-        for monitor in attempt.unusable:
-            self._fold(monitor, entry[monitor])
+        for monitor, change in attempt.unusable.items():
+            self._fold(monitor, change)
         if remaining:
             self._undo[-1] = remaining
         else:
@@ -169,8 +168,9 @@ def _join(older: LayerChange, newer: LayerChange) -> LayerChange:
     """Combine two changes of a monitor, of which the newer one cannot be undone."""
     base = older.still_before if older.wrote_still else None
     if newer.wrote_still and newer.has_motion:
-        # Only the animation is unusable. Unless the newer change replaced the still of the older
-        # one, what it replaced came from another program and is what must return.
+        # Unless the newer change replaced the still of the older one, what it replaced came from
+        # another program and is what must return. If that still is the unusable file, undoing
+        # the older change says so again and leaves the current one.
         replaced = newer.still_before.path if newer.still_before else ""
         if base is None or older.still_after != replaced:
             base = newer.still_before
@@ -190,13 +190,13 @@ class _Attempt:
 
     def __init__(self, entry: Entry):
         self.entry = entry
-        # Monitors whose earlier file can never be shown again.
-        self.unusable: list[str] = []
+        # Changes whose earlier file can never be shown again.
+        self.unusable: dict[str, LayerChange] = {}
         self.planned = Plan()
 
     def plan(self, snapshot: Snapshot, budget: Budget) -> Plan:
         plan = self.planned = Plan()
-        self.unusable = []
+        self.unusable = {}
         with FileChecker(budget) as checker:
             for monitor, change in self.entry.items():
                 if monitor not in snapshot.names:
@@ -223,7 +223,7 @@ class _Attempt:
         # ends the undo and keeps the entry.
         except WallpaperValidationError as error:
             self.planned.skipped[monitor] = str(error)
-            self.unusable.append(monitor)
+            self.unusable[monitor] = change
 
     def _plan_layers(
         self, monitor: str, change: LayerChange, snapshot: Snapshot, checker: FileChecker
@@ -245,7 +245,7 @@ class _Attempt:
             return
         except WallpaperValidationError as error:
             plan.skipped[monitor] = str(error)
-            self.unusable.append(monitor)
+            self.unusable[monitor] = change
             return
         # A still that another program set meanwhile stays.
         if restores_still and current == change.still_after:
@@ -255,6 +255,11 @@ class _Attempt:
                 plan.postponed[monitor] = str(error)
                 return
             except WallpaperValidationError as error:
+                if prior == observation.animation(monitor):
+                    # The still was all that was left to restore.
+                    plan.skipped[monitor] = str(error)
+                    self.unusable[monitor] = replace(change, animation_after=prior)
+                    return
                 plan.notes.append(f"The earlier still of {monitor} cannot be restored: {error}")
         if start is not None:
             plan.assignments[monitor] = start

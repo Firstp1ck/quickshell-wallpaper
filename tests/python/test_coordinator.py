@@ -11,12 +11,13 @@ import pytest
 from conftest import ROOT, monitor
 from motion_fake import FakeMotion
 
-from backend import coordinator, hyprpaper, layers, motion
+from backend import cli, coordinator, hyprpaper, layers, motion
 from backend.coordinator import apply_plan, apply_wallpapers, stop_animation
 from backend.hyprpaper import Budget
 from backend.media import MediaUnavailableError
-from backend.motion import MotionCapability
+from backend.motion import MotionCapability, MotionStatus
 from backend.raster import WallpaperValidationError
+from backend.undo import ApplySession
 
 DOWN = {"mode": "error"}
 
@@ -123,9 +124,14 @@ def test_unknown_and_invisible_animations_are_never_confirmed(fake, moving, file
     def hide(visible):
         moving.play("DP-1", files["v"], visible=visible)
 
-    for visible in (None, False):
+    for visible, status, reason in (
+        (None, "unconfirmed", "compositor did not answer"),
+        (False, "failed", "not shown on DP-1"),
+    ):
         moving.on_change = lambda visible=visible: hide(visible)
-        assert not apply_wallpapers({"DP-1": files["v"]}, "cover").ok
+        outcome = apply_wallpapers({"DP-1": files["v"]}, "cover")
+        assert statuses(outcome) == {"DP-1": status}
+        assert reason in outcome.error_text() and "ended" not in outcome.error_text()
 
     moving.on_change = lambda: setattr(moving, "status_error", "no answer")
     outcome = apply_wallpapers({"DP-1": files["v"]}, "cover")
@@ -149,7 +155,7 @@ def test_unsettled_monitor_is_unknown(fake, moving, files):
     moving.on_change = lambda: None
     outcome = stop_animation("all")
     assert moving.calls[-1] == ("stop", "DP-1")
-    assert statuses(outcome) == {"DP-1": "unconfirmed"} and "does not end" in outcome.error_text()
+    assert statuses(outcome) == {"DP-1": "failed"} and "does not end" in outcome.error_text()
     assert "DP-1" not in moving.running and outcome.animations == {"DP-1": None}
 
     moving.unsettled.clear()
@@ -412,3 +418,89 @@ def test_stop_gets_its_whole_limit_before_the_lock(fake, moving, monkeypatch):
     begin = time.monotonic()
     assert stop_animation("DP-1").ok
     assert waits[0] - begin >= layers.MOTION_LOCK_SECONDS
+
+
+def test_unknown_layer_reports_why(fake, moving, files, monkeypatch):
+    def look(deadline=None):
+        return MotionStatus(dict(moving.running), "the layer list failed")
+
+    monkeypatch.setattr(motion, "motion_status", look)
+    moving.on_change = lambda: moving.play("DP-1", files["v"], visible=None)
+    outcome = apply_wallpapers({"DP-1": files["v"]}, "cover")
+    assert statuses(outcome) == {"DP-1": "unconfirmed"}
+    assert "the layer list failed" in outcome.error_text()
+
+
+# Time limits before the lock and with an animation process that hangs --------
+
+
+@pytest.fixture
+def lock_waits(monkeypatch):
+    waits = []
+    lock = coordinator.apply_lock
+
+    def timed(limit):
+        waits.append(limit - time.monotonic())
+        return lock(limit)
+
+    monkeypatch.setattr(coordinator, "apply_lock", timed)
+    return waits
+
+
+@pytest.mark.parametrize("action", ["random", "shuffle", "cli"])
+@pytest.mark.parametrize("name", ["a", "g"])
+def test_picks_wait_longer_for_the_lock_only_with_animations(
+    fake, moving, files, walls, monkeypatch, lock_waits, action, name
+):
+    if action == "random":
+        assert ApplySession().random("DP-1", [files[name]], "cover").ok
+    elif action == "shuffle":
+        assert ApplySession().shuffle([files[name]], "cover").ok
+    else:
+        monkeypatch.setenv("QUICKSHELL_WALLPAPER_DIR", str(walls))
+        assert cli.main(["random", "--media", "gif" if name == "g" else "still", "DP-1"]) == 0
+    plain = hyprpaper.helper_deadline(2) - hyprpaper.CALL_TIMEOUT
+    if name == "g":
+        assert lock_waits[0] > max(plain, layers.MOTION_LOCK_SECONDS)
+    else:
+        assert lock_waits[0] <= plain
+
+
+def test_looks_at_animations_leave_time_for_hyprpaper(fake, moving, files, monkeypatch):
+    budget = Budget()
+    planner = coordinator.random_planner([files["a"]], "DP-1", "cover")
+    assert apply_plan(planner, budget).ok
+    calls = hyprpaper.CALL_TIMEOUT
+    first, last = moving.deadlines
+    assert first <= budget.deadline - 2 * calls and last <= budget.deadline - calls
+
+    # With most of the time gone, a process that hangs gets only what is left before that.
+    late = Budget(started=time.monotonic() - hyprpaper.MIN_DEADLINE + calls + 0.5)
+    layers.observe_all(late)
+    assert moving.deadlines[-1] == pytest.approx(late.deadline - calls)
+
+
+# Disconnected monitors -------------------------------------------------------
+
+
+@pytest.mark.parametrize("connected", [["DP-1"], []])
+def test_stop_all_includes_what_is_left_on_disconnected_monitors(fake, moving, files, connected):
+    fake.set(monitors=[monitor(name) for name in connected], active={"DP-1": files["a"]})
+    moving.play("DP-8", files["g"])
+    moving.unsettled = {"DP-9": "still being removed"}
+    outcome = stop_animation("all")
+    assert moving.calls == [("stop", "DP-8", "DP-9")] and moving.running == {}
+    assert statuses(outcome) == {"DP-8": "confirmed", "DP-9": "failed"}
+    assert "Stopped the animation on DP-8 (not connected)" in outcome.summary()
+    assert "still being removed" in outcome.error_text()
+
+    moving.unsettled = {}
+    outcome = stop_animation("all")
+    assert outcome.ok if connected else outcome.error == "No connected monitors were found"
+    assert not stop_animation("DP-8").ok
+
+
+def test_apply_to_all_leaves_disconnected_monitors_alone(fake, moving, files):
+    moving.play("DP-9", files["g"])
+    outcome = apply_wallpapers({"all": files["v"]}, "cover")
+    assert set(statuses(outcome)) == {"DP-1", "DP-2"} and moving.names["DP-9"] == "g.gif"

@@ -326,3 +326,42 @@ def test_files_are_checked_once_per_undo(fake, moving, session, files, monkeypat
     )
     undo(session, 0)
     assert decoded == [files["a"]]
+
+
+def test_unusable_still_under_an_animation_that_did_not_end(fake, moving, session, files):
+    apply(session, files["g"])
+    moving.fail_stop = {"DP-1": "stuck"}
+    assert not session.apply("DP-1", files["b"], "cover").ok
+    assert fake.active == {"DP-1": files["b"]} and moving.names == {"DP-1": "g.gif"}
+    moving.fail_stop = {}
+    os.unlink(files["a"])
+    outcome = session.undo()
+    assert outcome.results[0].status == "skipped" and session.undo_depth == 1
+    assert "Cannot read" in outcome.error_text() and "changed since" not in outcome.error_text()
+    outcome = undo(session, 0)
+    assert moving.running == {} and outcome.after == {"DP-1": files["b"]}
+
+
+def test_unusable_still_does_not_break_the_chain(fake, moving, session, files):
+    apply(session, files["c"])
+    apply(session, files["g"])
+    moving.fail_stop = {"DP-1": "stuck"}
+    assert not session.apply("DP-1", files["b"], "cover").ok
+    moving.fail_stop = {}
+    os.unlink(files["c"])
+    assert session.undo().results[0].status == "skipped" and session.undo_depth == 2
+    assert undo(session, 1).after == {"DP-1": files["b"]}
+    assert undo(session, 0).after == {"DP-1": files["a"]}
+
+
+def test_unusable_still_after_an_unknown_restart(fake, moving, session, files):
+    apply(session, files["g"])
+    apply(session, files["b"])
+    fake.behave(wallpaper={"mode": "error"})
+    moving.on_change = lambda: setattr(moving, "status_error", "no answer")
+    assert not session.undo().ok and session.undo_depth == 2
+    fake.behave()
+    moving.on_change, moving.status_error = lambda: None, ""
+    os.unlink(files["a"])
+    assert "Cannot read" in session.undo().error_text() and session.undo_depth == 1
+    assert undo(session, 0).after == {"DP-1": files["b"]} and moving.running == {}

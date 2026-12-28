@@ -25,10 +25,9 @@ def _random(target: str, media: str) -> ApplyOutcome:
     candidates = [item.path for item in found if media in ("all", media_kind(item.path))]
     if not candidates:
         raise ScanError(f"No {MEDIA[media]} found in {folder}")
+    planner = coordinator.random_planner(candidates, target, prefs["fit_mode"])
     # The budget covers the apply only, so a slow folder cannot use it up.
-    return coordinator.apply_plan(
-        coordinator.random_planner(candidates, target, prefs["fit_mode"]), hyprpaper.Budget()
-    )
+    return coordinator.apply_plan(planner, coordinator.budget_for(candidates))
 
 
 def _apply(target: str, path: str, fit_mode: str | None) -> ApplyOutcome:

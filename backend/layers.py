@@ -136,7 +136,8 @@ def _is_any_supervised() -> bool:
 
 def observe_all(budget: Budget) -> Observation:
     """Read both layers after an action, within its deadline."""
-    status = observe_motion(budget.deadline)
+    # An animation process that hangs must not use up the time for hyprpaper.
+    status = observe_motion(budget.deadline - budget.call_timeout)
     return Observation(observe(budget), status)
 
 

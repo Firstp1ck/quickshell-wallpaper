@@ -1,29 +1,26 @@
 """An in-process stand-in for backend.motion, for tests of what is built on it."""
 
 import os
-from dataclasses import dataclass, field
+import uuid
 
 from backend import motion
 from backend.media import media_kind
 from backend.motion import (
     MotionAssignment,
-    MotionBatch,
     MotionCapability,
     MotionFile,
-    MotionResult,
     MotionStatus,
 )
 from backend.motion_protocol import Session
 from backend.raster import WallpaperValidationError
 
 
-@dataclass(frozen=True)
-class Status(MotionStatus):
-    unsettled: dict = field(default_factory=dict)
-
-
 class FakeMotion:
-    """Plays animations in a dictionary. The attributes make single steps fail."""
+    """Plays animations in a dictionary. The attributes make single steps fail.
+
+    ``status_error`` concerns only separate looks, and ``on_change`` runs after a change was
+    judged. ``unsettled`` monitors stay so, whatever is started or stopped there.
+    """
 
     def __init__(self, monkeypatch):
         self.running = {}
@@ -35,6 +32,7 @@ class FakeMotion:
         self.invalid = {}  # path to the exception that its check raises
         self.on_change = lambda: None
         self.calls = []
+        self.deadlines = []  # of the looks
         # The real one rejects the long temporary directories of pytest.
         monkeypatch.setattr(Session, "from_environment", staticmethod(lambda: None))
         monkeypatch.setattr(motion, "motion_capability", lambda: self.capability)
@@ -43,17 +41,21 @@ class FakeMotion:
         monkeypatch.setattr(motion, "start_motion", self.start)
         monkeypatch.setattr(motion, "stop_motion", self.stop)
 
-    def play(self, monitor, path, fit_mode="cover", visible=True):
-        self.running[monitor] = MotionAssignment(path, media_kind(path), fit_mode, visible)
+    def play(self, monitor, path, fit_mode="cover", visible=True, request=""):
+        self.running[monitor] = MotionAssignment(path, media_kind(path), fit_mode, visible, request)
 
     @property
     def names(self):
         return {monitor: os.path.basename(item.path) for monitor, item in self.running.items()}
 
     def status(self, deadline=None):
+        self.deadlines.append(deadline)
         if self.status_error:
-            return Status(None, self.status_error)
-        return Status(dict(self.running), unsettled=dict(self.unsettled))
+            return MotionStatus(None, self.status_error)
+        return self.actual()
+
+    def actual(self):
+        return MotionStatus(dict(self.running), unsettled=dict(self.unsettled))
 
     def validate(self, path, fit_mode, timeout, is_cancelled=None):
         assert timeout > 0
@@ -69,26 +71,22 @@ class FakeMotion:
     def start(self, files, renderer, deadline):
         assert renderer == self.capability.renderer and files
         self.calls.append(("start", *files))
-        results = {}
+        before, request = self.actual(), uuid.uuid4().hex
         for monitor, file in files.items():
-            before = self.running.get(monitor)
-            if error := self.fail_start.get(monitor, ""):
-                results[monitor] = MotionResult(monitor, "failed", before, before, error)
-                continue
-            self.play(monitor, file.path, file.fit_mode)
-            results[monitor] = MotionResult(monitor, "confirmed", before, self.running[monitor])
-        self.on_change()
-        return MotionBatch(results)
+            if not self.fail_start.get(monitor):
+                self.play(monitor, file.path, file.fit_mode, request=request)
+        return self.judge(files, request, before, self.fail_start)
 
     def stop(self, monitors, deadline):
         self.calls.append(("stop", *monitors))
-        results = {}
+        before = self.actual()
         for monitor in monitors:
-            before = self.running.get(monitor)
-            if error := self.fail_stop.get(monitor, ""):
-                results[monitor] = MotionResult(monitor, "failed", before, before, error)
-                continue
-            self.running.pop(monitor, None)
-            results[monitor] = MotionResult(monitor, "confirmed", before, None)
+            if not self.fail_stop.get(monitor):
+                self.running.pop(monitor, None)
+        return self.judge(monitors, None, before, self.fail_stop)
+
+    def judge(self, monitors, request, before, errors):
+        # The real rules, so that tests cannot rely on results that the client never gives.
+        batch = motion._batch(monitors, request, before, self.actual(), errors, "")
         self.on_change()
-        return MotionBatch(results)
+        return batch

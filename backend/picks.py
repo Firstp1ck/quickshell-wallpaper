@@ -88,6 +88,17 @@ def is_motion(path: object) -> bool:
     return media_kind(os.path.realpath(path)) != STILL
 
 
+def budget_for(candidates: Iterable[str]) -> Budget:
+    """A time limit for picking from these, longer if there are GIFs or videos.
+
+    The planner runs only under the apply lock, too late to allow a longer wait for it.
+    """
+    budget = Budget()
+    if any(is_motion(path) for path in candidates):
+        allow_motion(budget)
+    return budget
+
+
 class FileChecker:
     """Checks files within the budget of one action. Starts host tools only when needed."""
 
