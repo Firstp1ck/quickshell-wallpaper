@@ -11,6 +11,7 @@ deadlines are absolute time.monotonic() values, which processes share on Linux.
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import socket
@@ -120,6 +121,8 @@ class MotionStatus:
     error: str = ""
     # Why an animation ended that nobody stopped, until the next change on that monitor.
     ended: dict[str, str] = field(default_factory=dict)
+    # Monitors where a renderer that should be gone may still show something, and why.
+    unsettled: dict[str, str] = field(default_factory=dict)
 
     @property
     def known(self) -> bool:
@@ -286,14 +289,14 @@ def start_motion(
     try:
         targets = []
         for monitor, file in files.items():
-            if _file_key(file.path) != file.key:
-                raise MotionError(f"{os.path.basename(file.path)} changed after it was checked")
             targets.append(
                 {
                     "monitor": check_connector(monitor),
                     "path": file.path,
                     "kind": file.kind,
                     "fit_mode": file.fit_mode,
+                    # Compared right before the launch, which can be long after this.
+                    "identity": file.key,
                 }
             )
         message = {
@@ -314,11 +317,17 @@ def start_motion(
 def stop_motion(monitors: Iterable[str] | None, deadline: float) -> MotionBatch:
     """Stop the app-owned animations of these monitors, or all of them for None.
 
-    A monitor without one counts as confirmed. Never raises WallpaperError.
+    A monitor without one counts as confirmed. Never raises WallpaperError, and
+    ends nothing after it returns.
     """
     before = _status(min(deadline, time.monotonic() + STATUS_TIMEOUT))
     names = None if monitors is None else list(monitors)
-    message = {"op": "stop", "protocol": PROTOCOL, "monitors": names}
+    message = {
+        "op": "stop",
+        "protocol": PROTOCOL,
+        "monitors": names,
+        "deadline": deadline - RECONCILE_SECONDS,
+    }
     errors: Mapping[str, str] = {}
     failure = ""
     try:
@@ -330,7 +339,9 @@ def stop_motion(monitors: Iterable[str] | None, deadline: float) -> MotionBatch:
         failure = str(error)
         after = _status(deadline, settle=True)
     if names is None:
-        names = list({**(before.running or {}), **(after.running or {}), **errors})
+        names = list(
+            {**(before.running or {}), **(after.running or {}), **after.unsettled, **errors}
+        )
     return _batch(names, None, before, after, errors, failure)
 
 
@@ -351,16 +362,23 @@ def _batch(
             results[monitor] = MotionResult(monitor, "unknown", previous, error=reason)
             continue
         current = after.running.get(monitor)
+        unsettled = after.unsettled.get(monitor, "")
+        unobserved = bool(unsettled) if current is None else current.visible is None
+        if unobserved and (unsettled or request is None):
+            reason = errors.get(monitor) or failure or unsettled or after.error
+            results[monitor] = MotionResult(monitor, "unknown", previous, error=reason)
+            continue
         if request is None:
             reached = current is None
         else:
             reached = current is not None and current.request == request and current.visible is True
-        if reached and not errors.get(monitor):
+        if reached and not unsettled and not errors.get(monitor):
             results[monitor] = MotionResult(monitor, "confirmed", previous, current)
             continue
         reason = (
             errors.get(monitor)
             or failure
+            or unsettled
             or after.ended.get(monitor)
             or after.error
             or "The animation is not shown as requested"
@@ -396,7 +414,12 @@ def _parse_status(reply: dict) -> MotionStatus:
             )
             for item in reply["running"]
         }
-        return MotionStatus(running, reply.get("error", ""), dict(reply.get("ended", {})))
+        return MotionStatus(
+            running,
+            reply.get("error", ""),
+            dict(reply.get("ended", {})),
+            dict(reply.get("unsettled", {})),
+        )
     except (KeyError, TypeError, ValueError):
         reason = reply.get("error") or "The animation process sent an unreadable answer"
         return MotionStatus(None, str(reason))
@@ -428,6 +451,8 @@ def _start(message: dict, deadline: float) -> dict:
 
 def _launch_supervisor(deadline: float) -> None:
     """Start a supervisor and return once it, or a concurrent one, accepts requests."""
+    if time.monotonic() >= deadline:
+        raise MotionError("Not attempted: the deadline was reached")
     environment = {name: value for name, value in os.environ.items() if name != PICKER_MARK}
     try:
         # The launched process sets everything up, reports errors, and leaves a detached child behind.
@@ -461,6 +486,9 @@ def _converse(connection: socket.socket, message: dict, deadline: float) -> dict
     answer = bytearray()
     with connection:
         try:
+            # `deadline` includes time for the answer. A change must not begin that late.
+            if time.monotonic() >= message.get("deadline", math.inf):
+                raise MotionError("Not attempted: the deadline was reached")
             connection.settimeout(max(POLL_SECONDS, deadline - time.monotonic()))
             connection.sendall(encode(message))
             while not answer.endswith(b"\n"):

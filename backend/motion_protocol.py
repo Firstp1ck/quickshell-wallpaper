@@ -22,7 +22,7 @@ from backend.hyprpaper import _runtime_dir
 from backend.raster import WallpaperError
 
 # Raise this when a start request changes its meaning. Status and stop must stay compatible.
-PROTOCOL = 1
+PROTOCOL = 2
 MAX_MESSAGE = 1 << 20
 
 RENDERER = "gslapper-qsw"
@@ -124,6 +124,10 @@ class Session:
     def make_directory(self) -> None:
         with contextlib.suppress(FileExistsError):
             os.mkdir(self.directory, 0o700)
+        self.check_directory()
+
+    def check_directory(self) -> None:
+        """Raise MotionError if others could have put something here."""
         info = os.lstat(self.directory)
         if (
             not stat.S_ISDIR(info.st_mode)
@@ -157,6 +161,8 @@ class Session:
             fd = os.open(self.lock, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
         except FileNotFoundError:
             return False
+        except OSError as error:
+            raise MotionError(f"Cannot check {self.lock}: {error.strerror}") from error
         try:
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -168,9 +174,16 @@ class Session:
     def connect(self, deadline: float) -> socket.socket | None:
         """Connect to the supervisor, or return None if there is none.
 
-        Raises MotionError if one exists but accepts no connection in time.
+        Raises MotionError if one exists but accepts no connection in time, or if
+        the directory is unsafe, because anyone could answer there.
         """
         while True:
+            try:
+                self.check_directory()
+            except FileNotFoundError:
+                return None
+            except OSError as error:
+                raise MotionError(f"Cannot check {self.directory}: {error.strerror}") from error
             connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             connection.settimeout(max(POLL_SECONDS, deadline - time.monotonic()))
             try:

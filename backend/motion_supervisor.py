@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import ctypes
 import json
+import math
 import os
 import re
 import shutil
@@ -25,9 +26,10 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Collection, Coroutine
 from dataclasses import dataclass, field
 
+from backend.media import file_key
 from backend.motion_protocol import (
     BOTTOM_LEVEL,
     CONTROL_NAME,
@@ -65,9 +67,24 @@ _libc = ctypes.CDLL(None, use_errno=True)
 Layers = dict[int, set[tuple[str, str]]]
 
 
+async def finish(tasks: Collection[asyncio.Future]) -> None:
+    """Wait for all tasks even if the caller is cancelled, then pass the cancellation on.
+
+    ``shield()`` is not enough: the task goes on, but the caller would release `changing`.
+    """
+    cancelled = None
+    while pending := [task for task in tasks if not task.done()]:
+        try:
+            await asyncio.wait(pending)
+        except asyncio.CancelledError as error:
+            cancelled = error
+    if cancelled is not None:
+        raise cancelled
+
+
 @dataclass(eq=False)
 class Renderer:
-    """One launched renderer, from its start until it was reaped."""
+    """One launched renderer, from its start until its layer is known to be gone."""
 
     monitor: str
     path: str
@@ -103,6 +120,7 @@ class Supervisor:
         self.listener = listener
         self.events = events
         self.renderers: set[Renderer] = set()
+        # The verified ones. They stay here until their last picture is gone.
         self.running: dict[str, Renderer] = {}
         self.ended: dict[str, str] = {}
         self.launches = 0
@@ -128,7 +146,7 @@ class Supervisor:
             for client in self.clients:
                 client.cancel()
             await asyncio.gather(*self.clients, return_exceptions=True)
-            await asyncio.gather(*(self.retire(renderer) for renderer in self.renderers))
+            await asyncio.gather(*[self.retire(renderer) for renderer in self.renderers])
             writer.close()
 
     def background(self, work: Coroutine) -> asyncio.Task:
@@ -179,7 +197,11 @@ class Supervisor:
             raise MotionError("Hyprland returned an unreadable monitor list") from error
 
     async def layers(self) -> Layers:
-        """Return where each process shows layers. Hyprland lists only mapped ones."""
+        """Return where each process shows layers. Hyprland lists only mapped ones.
+
+        Forgets the renderers that had ended before and show nothing anymore.
+        """
+        ended = [renderer for renderer in self.renderers if renderer.exited.done()]
         report = await self.hyprland(b"j/layers")
         found: Layers = {}
         try:
@@ -189,6 +211,9 @@ class Supervisor:
                         found.setdefault(item["pid"], set()).add((monitor, level))
         except (KeyError, TypeError, AttributeError) as error:
             raise MotionError("Hyprland returned an unreadable layer list") from error
+        for renderer in ended:
+            if renderer.process.pid not in found:
+                self.forget(renderer)
         return found
 
     async def check_outputs(self) -> None:
@@ -305,20 +330,29 @@ class Supervisor:
         renderer.process.stdout.close()
         renderer.notify.close()
         shutil.rmtree(renderer.directory, ignore_errors=True)
+        renderer.exited.set_result(None)
+        if renderer.retiring is None:
+            self.fail(renderer, renderer.exit_reason())
+
+    def forget(self, renderer: Renderer) -> None:
         self.renderers.discard(renderer)
         if self.running.get(renderer.monitor) is renderer:
             del self.running[renderer.monitor]
-            if renderer.failure or not renderer.retiring:
-                self.ended[renderer.monitor] = renderer.failure or renderer.exit_reason()
-        renderer.exited.set_result(None)
+            if renderer.failure:
+                self.ended[renderer.monitor] = renderer.failure
 
     def fail(self, renderer: Renderer, reason: str) -> None:
         renderer.failure = renderer.failure or reason
         self.retire(renderer)
 
     def retire(self, renderer: Renderer) -> asyncio.Task:
-        """End a renderer. The task goes on without its callers and returns an error text."""
-        if renderer.retiring is None:
+        """End a renderer. The task goes on without its callers and returns an error text.
+
+        Tries again if an earlier attempt could not confirm that it is gone.
+        """
+        if renderer.retiring is None or (
+            renderer.retiring.done() and renderer in self.renderers
+        ):
             renderer.retiring = self.background(self._retire(renderer))
         return renderer.retiring
 
@@ -334,16 +368,18 @@ class Supervisor:
         if not renderer.exited.done():
             return "gSlapper does not end"
         deadline = time.monotonic() + UNMAP_SECONDS
-        while not self.stopping.is_set():
+        while True:
             try:
-                if renderer.process.pid not in await self.layers():
-                    break
-            except MotionError as error:
-                return f"The animation ended, but its removal is not confirmed: {error}"
-            if time.monotonic() >= deadline:
+                await asyncio.wait_for(self.layers(), max(0, deadline - time.monotonic()))
+            except (MotionError, asyncio.TimeoutError) as error:
+                detail = str(error) or "Hyprland did not answer in time"
+                if renderer in self.renderers:
+                    return f"The animation ended, but its removal is not confirmed: {detail}"
+            if renderer not in self.renderers:
+                return ""
+            if time.monotonic() + POLL_SECONDS >= deadline:
                 return "gSlapper ended, but its last picture is still shown"
             await asyncio.sleep(POLL_SECONDS)
-        return ""
 
     # Starting ---------------------------------------------------------------
 
@@ -415,30 +451,52 @@ class Supervisor:
         async with slots:
             renderer = None
             committed = False
+            failure = leftover = ""
             limit = min(time.monotonic() + LAUNCH_SECONDS, request["deadline"] - STOP_SECONDS)
             try:
                 if time.monotonic() >= limit:
                     raise MotionError("Not attempted: the deadline was reached")
                 if monitor not in await self.connected():
                     raise MotionError(f"{monitor} is not connected")
+                self.check_identity(target)
                 renderer = self.launch(target, request["request"], request["renderer"])
                 await self.verify(renderer, limit, is_gone)
-                previous = self.running.get(monitor)
                 self.running[monitor] = renderer
                 self.ended.pop(monitor, None)
                 committed = True
             except ProcessLookupError:
                 await asyncio.wait({renderer.exited}, timeout=KILL_SECONDS)
-                return renderer.failure or renderer.exit_reason()
+                failure = renderer.failure or renderer.exit_reason()
             except MotionError as error:
-                return str(error)
+                failure = str(error)
             finally:
                 # Also when the request was cancelled. It keeps `changing` until this is done.
                 if renderer is not None and not committed:
-                    await asyncio.shield(self.retire(renderer))
-            if previous is None:
-                return ""
-            return await asyncio.shield(self.retire(previous))
+                    leftover = await self.end([renderer])
+            if failure:
+                return ". ".join(filter(None, (failure, leftover)))
+            # Besides the previous one, any that an earlier request could not remove.
+            await self.end(
+                [r for r in self.renderers if r.monitor == monitor and r is not renderer]
+            )
+            # What could not be removed is reported as unsettled.
+            return ""
+
+    async def end(self, renderers: Collection[Renderer]) -> str:
+        """Retire these, and return only once that is done or was given up."""
+        tasks = [self.retire(renderer) for renderer in renderers]
+        await finish(tasks)
+        return next(filter(None, (task.result() for task in tasks)), "")
+
+    @staticmethod
+    def check_identity(target: dict) -> None:
+        path = target["path"]
+        try:
+            if file_key(path, os.stat(path)) == target["identity"]:
+                return
+        except OSError as error:
+            raise MotionError(f"Cannot read {path}: {error.strerror}") from error
+        raise MotionError(f"{os.path.basename(path)} changed after it was checked")
 
     async def start(self, request: dict, is_gone: Callable[[], bool]) -> dict:
         targets = self.check_start(request)
@@ -453,7 +511,7 @@ class Supervisor:
             finally:
                 for task in work:
                     task.cancel()
-                await asyncio.gather(*work, return_exceptions=True)
+                await finish(work)
             monitors = (target["monitor"] for target in targets)
             return await self.report(dict(zip(monitors, errors)))
 
@@ -464,6 +522,7 @@ class Supervisor:
             check_connector(target["monitor"])
             if target["fit_mode"] not in FIT_OPTIONS or not target["path"].startswith("/"):
                 raise ValueError("bad target")
+            target["identity"] = tuple(target["identity"])
         if len({target["monitor"] for target in targets}) != len(targets):
             raise ValueError("a monitor was named twice")
         if not os.path.isabs(request["renderer"]):
@@ -475,16 +534,23 @@ class Supervisor:
     # Requests ---------------------------------------------------------------
 
     async def stop(self, request: dict) -> dict:
+        monitors = request.get("monitors")
+        wanted = None if monitors is None else set(monitors)
+        # Clients of protocol 1 send no deadline.
+        deadline = float(request.get("deadline", math.inf))
         async with self.changing:
-            monitors = request.get("monitors")
-            names = list(self.running) if monitors is None else list(monitors)
-            for name in names:
+            # Includes candidates that an earlier request could not remove.
+            targets = [r for r in self.renderers if wanted is None or r.monitor in wanted]
+            names = {renderer.monitor for renderer in targets}
+            if time.monotonic() >= deadline:
+                return await self.report(
+                    dict.fromkeys(names, "Not attempted: the deadline was reached")
+                )
+            await self.end(targets)
+            for name in names if wanted is None else wanted:
                 self.ended.pop(name, None)
-            stopped = {name: self.running[name] for name in names if name in self.running}
-            errors = await asyncio.gather(
-                *(asyncio.shield(self.retire(renderer)) for renderer in stopped.values())
-            )
-            return await self.report(dict(zip(stopped, errors)))
+            # What could not be removed is reported as unsettled.
+            return await self.report({})
 
     async def report(self, errors: dict[str, str]) -> dict:
         problem = ""
@@ -492,6 +558,17 @@ class Supervisor:
             layers = await self.layers()
         except MotionError as error:
             layers, problem = None, str(error)
+        shown = dict(self.running)
+        unsettled = {}
+        for renderer in self.renderers:
+            if renderer.retiring is None:
+                continue
+            reason = "The previous animation is still being removed"
+            if renderer.retiring.done():
+                reason = renderer.retiring.result()
+                # A candidate that cannot be removed is what this monitor shows.
+                shown.setdefault(renderer.monitor, renderer)
+            unsettled[renderer.monitor] = reason
         running = [
             {
                 "monitor": renderer.monitor,
@@ -503,12 +580,13 @@ class Supervisor:
                 if layers is None
                 else layers.get(renderer.process.pid) == {(renderer.monitor, BOTTOM_LEVEL)},
             }
-            for renderer in self.running.values()
+            for renderer in shown.values()
         ]
         return {
             "protocol": PROTOCOL,
             "running": running,
             "ended": self.ended,
+            "unsettled": unsettled,
             "error": problem,
             "errors": {name: text for name, text in errors.items() if text},
         }
@@ -519,7 +597,9 @@ class Supervisor:
         if operation == "status":
             if request.get("settle"):
                 async with self.changing:
-                    pass
+                    # Also those that ended without a request, such as after a disconnect.
+                    if retiring := [r.retiring for r in self.renderers if r.retiring]:
+                        await asyncio.wait(retiring)
             return await self.report({})
         if operation == "stop":
             return await self.stop(request)

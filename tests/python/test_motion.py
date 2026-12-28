@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import socket
 import subprocess
 import time
 
@@ -10,7 +11,14 @@ from PIL import Image
 
 from backend import motion
 from backend.media import SQUARE_PIXELS, MediaInfo, MediaUnavailableError, MotionCheck
-from backend.motion import MotionError, motion_capability, motion_status, validate_motion_file
+from backend.motion import (
+    MotionError,
+    motion_capability,
+    motion_status,
+    start_motion,
+    stop_motion,
+    validate_motion_file,
+)
 from backend.motion_protocol import MAX_URI_BYTES, Session, check_connector, query_reply
 from backend.raster import WallpaperValidationError
 from backend.scanner import file_url
@@ -163,6 +171,70 @@ def test_refuses_runtime_directories_that_are_unsafe_or_too_long(monkeypatch, tm
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(long))
     with pytest.raises(MotionError, match="too long"):
         Session.from_environment()
+
+
+@pytest.fixture
+def listen():
+    """Accept connections on a control socket without ever answering."""
+    with socket.socket(socket.AF_UNIX) as listener:
+
+        def start(directory):
+            listener.bind(os.path.join(directory, "control"))
+            listener.listen()
+            listener.setblocking(False)
+            return listener
+
+        yield start
+
+
+@pytest.mark.parametrize("unsafe", ["readable", "symlink"])
+def test_never_connects_in_an_unsafe_directory(listen, unsafe):
+    directory = Session.from_environment().directory
+    if unsafe == "symlink":
+        target = f"{directory}-target"
+        os.mkdir(target, 0o700)
+        os.symlink(target, directory)
+    else:
+        os.mkdir(directory)
+        os.chmod(directory, 0o750)
+    listener = listen(directory)
+    status = motion_status()
+    assert status.running is None and "Not a private directory" in status.error
+    assert stop_motion(["DP-1"], time.monotonic() + 5).results["DP-1"].status == "unknown"
+    with pytest.raises(BlockingIOError):
+        listener.accept()
+
+
+def test_an_expired_stop_is_not_sent(listen):
+    directory = Session.from_environment().directory
+    os.mkdir(directory, 0o700)
+    listener = listen(directory)
+    batch = stop_motion(["DP-1"], time.monotonic() + 0.3)
+    assert batch.results["DP-1"].status == "unknown" and "Not attempted" in batch.error
+    received = []
+    while True:
+        try:
+            connection, _ = listener.accept()
+        except BlockingIOError:
+            break
+        with connection:
+            received.append(connection.recv(4096))
+    assert any(b'"status"' in data for data in received)
+    assert not any(b'"stop"' in data for data in received)
+
+
+def test_an_expired_start_launches_no_supervisor():
+    batch = start_motion({}, "/renderer", time.monotonic() + 1)
+    assert "Not attempted" in batch.error
+    assert os.listdir(os.environ["XDG_RUNTIME_DIR"]) == []
+
+
+def test_an_unusable_lock_means_unknown():
+    session = Session.from_environment()
+    os.mkdir(session.directory, 0o700)
+    os.symlink("elsewhere", session.lock)
+    status = motion_status()
+    assert status.running is None and "Cannot check" in status.error
 
 
 def test_a_lock_without_an_answer_means_unknown():
