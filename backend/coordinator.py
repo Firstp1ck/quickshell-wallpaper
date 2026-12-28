@@ -13,7 +13,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 
-from backend import motion
+from backend import motion, saved_wallpapers
 from backend.hyprpaper import (
     ALL_MONITORS,
     CALL_TIMEOUT,
@@ -49,6 +49,7 @@ from backend.picks import (
     shuffle_planner,
 )
 from backend.raster import WallpaperError, WallpaperValidationError
+from backend.saved_wallpapers import Saved, SavedWallpaper
 
 __all__ = [
     "ApplyOutcome",
@@ -111,6 +112,8 @@ class ApplyOutcome:
     covered: set[str] = field(default_factory=set)
     # Animations after the change, also if the last observation failed.
     animations_left: dict[str, MotionAssignment | None] = field(default_factory=dict)
+    # What was saved before this action. The only source of fit modes from an earlier session.
+    saved_before: Saved = field(default_factory=dict)
 
     @property
     def before(self) -> dict[str, str]:
@@ -193,12 +196,17 @@ def rejected(message: str, budget: Budget | None = None) -> ApplyOutcome:
 
 
 def apply_plan(
-    planner: Planner, budget: Budget | None = None, *, allow_no_monitors: bool = False
+    planner: Planner,
+    budget: Budget | None = None,
+    *,
+    allow_no_monitors: bool = False,
+    remember: bool = True,
 ) -> ApplyOutcome:
     """Build a plan from a fresh snapshot, apply it and reconcile the result.
 
     Without connected monitors this fails, unless ``allow_no_monitors`` lets the
-    planner handle an empty snapshot.
+    planner handle an empty snapshot. What was confirmed is saved for a later
+    restore, unless ``remember`` is false.
 
     Never raises WallpaperError: failures are reported in the outcome together
     with what the monitors show afterwards.
@@ -209,7 +217,9 @@ def apply_plan(
         if not budget.scaled:
             budget.scale_to_connected()
         with apply_lock(lock_deadline(budget)):
-            _apply_locked(planner, budget, outcome, allow_no_monitors)
+            plan = _apply_locked(planner, budget, outcome, allow_no_monitors)
+            if remember:
+                _save_confirmed(plan, outcome)
     except WallpaperError as error:
         outcome.error = str(error)
         outcome.seen_after = observe_all(budget)
@@ -218,7 +228,7 @@ def apply_plan(
 
 def _apply_locked(
     planner: Planner, budget: Budget, outcome: ApplyOutcome, allow_no_monitors: bool
-) -> None:
+) -> Plan:
     # The count from before the lock wait may be outdated by now.
     monitors = get_monitors(budget.next_call_timeout())
     if not monitors and not allow_no_monitors:
@@ -241,6 +251,50 @@ def _apply_locked(
     outcome.notes = plan.notes
     outcome.chosen_path = plan.chosen_path
     _Change(plan, before, budget, outcome).run()
+    return plan
+
+
+def _save_confirmed(plan: Plan, outcome: ApplyOutcome) -> None:
+    """Save both layers of each confirmed monitor. The others keep what was saved before."""
+    after = outcome.seen_after
+    monitors = {result.monitor for result in outcome.results if result.ok} | plan.restored
+    if plan.releases_all:
+        # The results name only monitors where something played. An animation that could not be
+        # restored at login is not among them, but must not return after everything was stopped.
+        judged = {result.monitor for result in outcome.results}
+        monitors |= {
+            name
+            for name in set(outcome.connected) - judged
+            if not after.doubt(name) and not after.animation(name)
+        }
+    if not outcome.results:
+        return
+    try:
+        saved = outcome.saved_before = saved_wallpapers.load_for_update()
+        changes = {}
+        for name in sorted(monitors):
+            before = saved.get(name, SavedWallpaper())
+            animation = after.animation(name)
+            changes[name] = SavedWallpaper(
+                _still_to_save(name, before.still, outcome),
+                Assignment(animation.path, animation.fit_mode) if animation else None,
+            )
+        saved_wallpapers.save(saved, changes)
+    except WallpaperError as error:
+        # The wallpaper itself did change, so this is no failure of the action.
+        outcome.notes.append(f"Not saved for the next login: {error}")
+
+
+def _still_to_save(monitor: str, before: Assignment | None, outcome: ApplyOutcome) -> Assignment | None:
+    path = outcome.seen_after.still(monitor)
+    if not path or is_motion(path):
+        # hyprpaper did not answer or shows nothing here, for example on a disconnected monitor.
+        return before
+    written = outcome.written.get(monitor)
+    if written and written.path == path and monitor in outcome.accepted:
+        return written
+    # hyprpaper does not report fit modes.
+    return before if before and before.path == path else Assignment(path, "cover")
 
 
 class _Change:

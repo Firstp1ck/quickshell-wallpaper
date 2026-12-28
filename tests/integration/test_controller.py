@@ -409,6 +409,7 @@ def test_the_exit_status_of_the_backend_is_kept(desk):
         (["random", "--media", "still", ""], "random|--media|still|--|"),
         (["stop-animation"], "stop-animation|--"),
         (["stop-animation", "-weird"], "stop-animation|--|-weird"),
+        (["restore"], "restore|--"),
     ):
         assert desk.run(*arguments) == (7, f"{ROOT}|-B|-m|backend.cli|{forwarded}|", "")
 
@@ -417,7 +418,7 @@ def test_usage(desk):
     for arguments in ([], ["frobnicate"], ["toggle", "a", "b"], ["random", "a", "b"], ["close", "a"], ["status", "a"],
                       ["apply"], ["apply", "all"], ["apply", "all", "/x", "cover", "y"],
                       ["random", "--media"], ["random", "--media", "audio"], ["random", "--media="],
-                      ["random", "--media", "gif", "a", "b"], ["stop-animation", "a", "b"]):
+                      ["random", "--media", "gif", "a", "b"], ["stop-animation", "a", "b"], ["restore", "a"]):
         status, output, errors = desk.run(*arguments)
         assert (status, output) == (2, "") and "Usage: quickshell-wallpaper" in errors
     status, output, errors = desk.run("--help")

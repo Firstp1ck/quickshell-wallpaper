@@ -2,7 +2,7 @@
 
 A keyboard-first wallpaper picker for Hyprland. Browse and filter thumbnails in Quickshell, apply wallpapers per monitor through hyprpaper, and use Peek to see the desktop or Undo to revert a change. GIFs and videos work too if you build the optional [motion renderer](#gifs-and-videos).
 
-Wallpapers apply for the current session. The picker leaves `hyprpaper.conf` alone, so hyprpaper uses its own configuration at the next login.
+The picker remembers the last wallpaper of each monitor. To see it again after a login, [add `restore` to your Hyprland autostart](#restore-wallpapers-at-login). The picker never changes `hyprpaper.conf` or your Hyprland configuration.
 
 **[Quick start](#quick-start)** · [General usage](#general-usage) · [Technical reference](TECHNICAL.md) · [Development guide](DEVELOPMENT.md) · [MIT license](LICENSE)
 
@@ -72,6 +72,19 @@ dofile(checkout .. "/hypr/wallpaper.lua")
 
 See the [Lua setup reference](TECHNICAL.md#hyprland-057-lua-integration) to choose a different key combination. Remove an existing binding before reusing its shortcut.
 
+### Restore wallpapers at login
+
+Every wallpaper you set with the picker or its commands is saved for its monitor, including the fit mode, a GIF or video and the still below it. Nothing is restored by itself, also not when the picker starts. Add the command to your `hyprland.lua` if you want that, with the absolute path of your checkout. hyprpaper has to be started at login too.
+
+```lua
+local checkout = os.getenv("HOME") .. "/src/quickshell-wallpaper"
+hl.on("hyprland.start", function()
+    hl.exec_cmd("'" .. checkout .. "/bin/quickshell-wallpaper' restore")
+end)
+```
+
+With the AppImage, use its absolute path followed by `restore`. Remove other commands that set a wallpaper at login, because the last one wins. If a file or the motion renderer is missing, the other wallpapers are still restored, and your saved choice stays for the next try. See the [details](TECHNICAL.md#restore).
+
 ### Try your first wallpaper change
 
 The picker looks for wallpapers in [your configured or default folders](TECHNICAL.md#default-folder-resolution-order). Press `Ctrl+L` to choose a folder if the grid is empty. Supported still formats are `.png`, `.jpg`, `.jpeg`, `.webp` and `.bmp`. The grid also lists `.gif`, `.mp4`, `.webm`, `.mkv` and `.mov`, which need the [motion renderer](#gifs-and-videos) to play.
@@ -98,7 +111,7 @@ If you enabled the Lua snippet, remove its `dofile(...)` line from `hyprland.lua
 rm "$HOME/.local/bin/quickshell-wallpaper"
 ```
 
-To remove the thumbnail cache and saved preferences, see [where the picker stores its data](TECHNICAL.md#data-and-storage). Deleting the preferences also removes your favorites and recent folder list.
+To remove the thumbnail cache, the saved wallpapers and preferences, see [where the picker stores its data](TECHNICAL.md#data-and-storage). Deleting the preferences also removes your favorites and recent folder list.
 
 ## General usage
 
@@ -118,7 +131,7 @@ GIFs and videos loop without sound on the monitors you choose. A separate player
 
 Use the **Media** list to show only stills, GIFs or videos. Each monitor can play its own file, and Undo also works between stills, GIFs and videos.
 
-Click **Stop animation** to end what plays on the target monitor and show the still behind it. An animation keeps playing when you close or stop the picker. It ends when you log out or unplug the monitor, and it doesn't start again by itself. After you plug the monitor back in, hyprpaper shows a still.
+Click **Stop animation** to end what plays on the target monitor and show the still behind it. An animation keeps playing when you close or stop the picker. It ends when you log out or unplug the monitor, and it doesn't start again by itself. Run `quickshell-wallpaper restore` to bring it back, or [run that at login](#restore-wallpapers-at-login).
 
 A GIF or video can cover desktop widgets that use the `bottom` layer, because the player uses it too. They are visible again after you stop the animation. Put widgets that must stay visible on the `top` layer.
 
@@ -138,6 +151,7 @@ From the repository root, you can also change wallpapers when the picker is clos
 ./bin/quickshell-wallpaper apply DP-1 ~/Pictures/Wallpapers/night.png contain
 ./bin/quickshell-wallpaper apply DP-1 ~/Pictures/Wallpapers/rain.mp4 cover
 ./bin/quickshell-wallpaper stop-animation DP-1
+./bin/quickshell-wallpaper restore
 ```
 
 Without `--media`, `random` picks only stills, so existing keybinds behave as before.

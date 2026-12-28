@@ -12,6 +12,7 @@ from backend.media import MediaUnavailableError
 from backend.motion import MotionAssignment
 from backend.picks import Beneath, FileChecker, Plan, Snapshot
 from backend.raster import ApplyDeadlineError, WallpaperValidationError
+from backend.saved_wallpapers import Saved
 
 MAX_UNDO_DEPTH = 50
 
@@ -98,7 +99,9 @@ class ApplySession:
         before = outcome.seen_before
         path_before, path_after = before.still(monitor), outcome.still_left(monitor)
         still_before = (
-            Assignment(path_before, self._fit_mode_of(monitor, path_before)) if path_before else None
+            Assignment(path_before, self._fit_mode_of(monitor, path_before, outcome.saved_before))
+            if path_before
+            else None
         )
         animation_before = before.animation(monitor)
         animation_after = outcome.animations_left.get(monitor, animation_before)
@@ -129,9 +132,12 @@ class ApplySession:
         for monitor in outcome.accepted:
             self._applied[monitor] = outcome.written[monitor]
 
-    def _fit_mode_of(self, monitor: str, path: str) -> str:
-        applied = self._applied.get(monitor)
-        return applied.fit_mode if applied and applied.path == path else "cover"
+    def _fit_mode_of(self, monitor: str, path: str, saved: Saved | None = None) -> str:
+        row = (saved or {}).get(monitor)
+        for known in (self._applied.get(monitor), row and row.still):
+            if known and known.path == path:
+                return known.fit_mode
+        return "cover"
 
     # Taking back ------------------------------------------------------------
 
@@ -305,11 +311,11 @@ class _Attempt:
         elif unseen:
             plan.postponed[monitor] = unseen
         elif start is None:
-            plan.skipped[monitor] = (
-                "its wallpaper was changed since"
-                if restores_still and current != change.still_before.path
-                else "it was restored already"
-            )
+            if restores_still and current != change.still_before.path:
+                plan.skipped[monitor] = "its wallpaper was changed since"
+            else:
+                plan.skipped[monitor] = "it was restored already"
+                plan.restored.add(monitor)
 
     def left_over(
         self, result: coordinator.MonitorResult, outcome: ApplyOutcome

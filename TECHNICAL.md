@@ -17,7 +17,7 @@ This reference covers day-to-day CLI automation, environment variables, preferen
 | Shell utilities | `bash`, `flock`, `readlink`, `stat`, `timeout`, `grep` |
 | Still formats | `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp` (raster images up to 100 megapixels) |
 | GIFs and videos | Optional. `.gif`, `.mp4`, `.webm`, `.mkv` and `.mov` with `gslapper-qsw`. See [GIFs and videos](#gifs-and-videos). |
-| Unsupported | `.svg` vectors, animated WebP and APNG, sound, video URLs, an unmodified `gslapper`, `swww`/`swaybg`/`mpvpaper`, persistent wallpaper restore across reboots, `stretch` fit mode on `hyprpaper 0.8.5` |
+| Unsupported | `.svg` vectors, animated WebP and APNG, sound, video URLs, an unmodified `gslapper`, `swww`/`swaybg`/`mpvpaper`, `stretch` fit mode on `hyprpaper 0.8.5` |
 
 ## Advanced setup
 
@@ -77,7 +77,7 @@ hyprpaper keeps showing the still on the `background` layer. Each animated monit
 - A new GIF or video must be playing on the right monitor before the old one ends. If it fails, the previous wallpaper stays.
 - `stop-animation` and **Stop animation** show the current still. If another program changed it while the animation covered it, you see the changed one.
 - If a player crashes, the still appears. The picker reads the new state on the next refresh or change.
-- Unplugging a monitor ends its animation, and plugging it back in does not restart it. Logging out ends everything. Nothing is restored at the next login.
+- Unplugging a monitor ends its animation, and plugging it back in does not restart it. Logging out ends everything. [`restore`](#restore) starts the saved animations again.
 - The players keep running behind a fullscreen window. There is no automatic pause.
 - Widgets on the `bottom` layer share it with the player, so an animation can cover them until you stop it. Use the `top` layer for widgets that must stay visible.
 
@@ -94,6 +94,25 @@ rm ~/.local/bin/gslapper-qsw
 
 No other setting has to be reverted. `hyprpaper.conf`, your login setup and an installed `gslapper` were never changed.
 
+### Restore
+
+`quickshell-wallpaper restore` shows the last saved wallpaper of each connected monitor again. It runs only when you call it. The [README](README.md#restore-wallpapers-at-login) shows how to do that at login. `start`, `open` and a reload of Hyprland or the picker never restore anything.
+
+What is saved:
+
+- Apply, Random, Shuffle All, Undo, Stop animation and the matching commands save each monitor that they confirmed. A failed or unconfirmed change keeps what was saved before.
+- A monitor has up to two saved layers, the still and the GIF or video above it, each with its fit mode.
+- hyprpaper doesn't report fit modes. A still that another program had set is therefore saved with `cover`.
+- Monitors are saved by their exact connector name. An unplugged one stays saved, up to 64 monitors in total.
+
+What `restore` does:
+
+1. It waits up to 15 seconds for hyprpaper, and 2 seconds for saved monitors that are missing.
+2. It checks and sets the stills. If hyprpaper refuses one, it tries again within the 15 seconds.
+3. It checks and starts the GIFs and videos. If one can't play, the still stays visible.
+
+It exits with status `1` and names each problem if anything could not be restored. It doesn't change the saved wallpapers or the Undo history, so you can fix the problem and run it again. A monitor that you plug in later needs another `restore`.
+
 ## Usage reference
 
 ### CLI commands (`bin/quickshell-wallpaper`)
@@ -109,6 +128,7 @@ No other setting has to be reverted. `hyprpaper.conf`, your login setup and an i
 | `status` | none | Prints `running` (exit `0`) or `stopped` (exit `1`). |
 | `random` | `[--media still\|gif\|video\|all] [monitor]` | Applies a random decodable wallpaper from the configured folder (no GUI filters) to `monitor` or `all`, with the saved fit mode. Picks only stills without `--media`, which must come before the monitor. Works with the daemon stopped or running; refreshes an open picker on success. Not added to the GUI Undo stack. |
 | `stop-animation` | `[monitor]` | Ends the GIF or video on `monitor` or `all` and shows the still behind it. Succeeds if none was playing. Works with the daemon stopped and without hyprpaper. Not added to the GUI Undo stack. |
+| `restore` | none | Shows the saved wallpapers of the connected monitors again. See [Restore](#restore). Succeeds if nothing was saved. Refreshes an open picker on success. Not added to the GUI Undo stack. |
 | `apply` | `<monitor\|all> <path> [cover\|contain\|tile]` | Validates and applies the still, GIF or video at `path` (relative paths resolve from the caller's working directory) to `monitor` or all connected monitors. Uses the saved fit mode when omitted. Rejects an explicit empty fit mode `""` or `stretch`, and `tile` for a GIF or video, also when it is the saved mode. Refreshes an open picker on success. Not added to the GUI Undo stack. |
 
 ### Keyboard shortcuts in the picker
@@ -145,6 +165,7 @@ Single-letter grid shortcuts require no modifier keys and never fire while a tex
 | `QUICKSHELL_WALLPAPER_DIR` | Unset | No | Overrides the initial wallpaper folder ahead of saved preferences and default folders |
 | `QUICKSHELL_REDUCED_MOTION` | Unset | No | Set to `1` to disable fade animations in the overlay and Peek mode |
 | `XDG_CONFIG_HOME` | `~/.config` | No | Base directory for `quickshell-wallpaper/prefs.json` |
+| `XDG_STATE_HOME` | `~/.local/state` | No | Base directory for `quickshell-wallpaper/wallpapers.json` |
 | `XDG_CACHE_HOME` | `~/.cache` | No | Base directory for `quickshell-wallpaper/thumbs/` |
 | `WALLPAPER_TRACE` | Unset | No | Set to `1` to enable open-timing logs on stderr and the `snapshot` IPC readout |
 
@@ -158,7 +179,7 @@ Single-letter grid shortcuts require no modifier keys and never fire while a tex
 
 ### User preferences (`prefs.json`)
 
-Preferences live at `${XDG_CONFIG_HOME:-~/.config}/quickshell-wallpaper/prefs.json`. They store only browsing settings and never store or restore active wallpapers.
+Preferences live at `${XDG_CONFIG_HOME:-~/.config}/quickshell-wallpaper/prefs.json`. They store only browsing settings. The wallpapers for [`restore`](#restore) are in a separate file.
 
 | Key | Allowed values | Default | Purpose |
 | --- | --- | --- | --- |
@@ -176,11 +197,12 @@ If `prefs.json` is damaged on disk, the picker falls back to defaults with a sta
 ## Data and storage
 
 - Preferences: `${XDG_CONFIG_HOME:-~/.config}/quickshell-wallpaper/prefs.json`. Back up this file if you want to keep your favorites and recent folders.
+- Saved wallpapers: `${XDG_STATE_HOME:-~/.local/state}/quickshell-wallpaper/wallpapers.json`. Delete it to forget them. A damaged file is reported by `restore`, and the next wallpaper change keeps it as `wallpapers.json.damaged` and starts a new one.
 - Thumbnail cache: `${XDG_CACHE_HOME:-~/.cache}/quickshell-wallpaper/thumbs/`. Contains generated `480x270` JPEG thumbnails, for GIFs and videos of the first frame, capped at 256 MiB and pruned least-recently-used. Safe to delete at any time; thumbnails regenerate on the next open.
 - Runtime locks: `${XDG_RUNTIME_DIR}/quickshell-wallpaper.lock` and `${XDG_RUNTIME_DIR}/quickshell-wallpaper-apply.lock`.
 - Animation state: `${XDG_RUNTIME_DIR}/qsw-motion-<id>/`, one private directory per session with the sockets of the supervisor and players. It exists only while the supervisor runs. Don't delete it by hand, because the supervisor could then no longer be reached.
 - Wallpaper directories: opened strictly read-only. The app never renames, crops, moves or deletes wallpaper files.
-- Active wallpapers and Undo history: session-only in memory while the daemon runs. Closing and reopening the picker preserves the in-memory Undo stack (up to 50 entries); stopping the daemon or logging out clears it.
+- Undo history: session-only in memory while the daemon runs. Closing and reopening the picker preserves the in-memory Undo stack (up to 50 entries); stopping the daemon or logging out clears it.
 
 ## Security and privacy
 
@@ -204,7 +226,8 @@ If `prefs.json` is damaged on disk, the picker falls back to defaults with a sta
 | A video says `not checked` | `ffprobe` is missing, can't decode the codec or took longer than 8 seconds. This says nothing about the file. | Install FFmpeg with that codec, then press `Ctrl+R`. |
 | An animation ended by itself | The player crashed or its monitor was disconnected. | Press `Ctrl+R` to update the badges, then apply the file again. |
 | `F5` switches workspace instead of refreshing | Your Hyprland config binds unmodified `F5` globally before Wayland clients see it. | Use `Ctrl+R` or click the refresh button in the header. |
-| Undo restores a pre-session wallpaper with `Cover` instead of its original fit mode | `hyprctl hyprpaper listactive` returns only monitor-to-path pairs and does not expose fit mode or fallback rules. | Reapply the preferred fit mode manually if the pre-session wallpaper used `Contain` or `Tile`. |
+| Undo restores a wallpaper from another program with `Cover` instead of its original fit mode | `hyprctl hyprpaper listactive` returns only monitor-to-path pairs and does not expose fit mode or fallback rules. | Reapply the preferred fit mode manually if it used `Contain` or `Tile`. |
+| `Not saved for the next login` | The wallpaper changed, but `wallpapers.json` could not be written. | Check the free space and the permissions of the directory in the message, then apply the wallpaper again. |
 | `XDG_RUNTIME_DIR` error on start or apply | `XDG_RUNTIME_DIR` is unset, a symlink or writable by group/others. | Run inside a normal Wayland login session where `XDG_RUNTIME_DIR` is a private `0700` directory owned by your user. |
 
 Health check from a terminal inside Hyprland:

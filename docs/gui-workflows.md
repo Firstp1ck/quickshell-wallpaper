@@ -57,6 +57,7 @@ The table lists the full set of checks. A row has not passed as a whole unless e
 | Play on `eDP-1`, connect `DP-1`, then unplug and replug `eDP-1` | Nothing plays on `DP-1`. The animation ends with the unplug and doesn't return |
 | End a player with `kill` | The still appears. Badges are correct after a refresh |
 | Start a GIF with the AppImage and stop it from a checkout | Both control the same animation |
+| Set a still on one output and a GIF over a still on the other, log out and in with `restore` in the autostart | Both return with their fit modes. Without `gslapper-qsw` the still of the second output appears |
 | Remove `gslapper-qsw`, `ffprobe` and `ffmpeg` from `PATH` one at a time | Stills keep working, and the picker names the missing tool |
 | Use panels, desktop clicks, a fullscreen window and Peek while a video plays | Panels and clicks work as before, and Peek shows the video |
 

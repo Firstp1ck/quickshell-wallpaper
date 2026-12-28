@@ -1,7 +1,7 @@
 """Headless wallpaper commands behind bin/quickshell-wallpaper.
 
-``random [--media KIND] [monitor]``, ``apply <monitor|all> <path> [fit]`` and
-``stop-animation [monitor]``.
+``random [--media KIND] [monitor]``, ``apply <monitor|all> <path> [fit]``,
+``stop-animation [monitor]`` and ``restore``.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from backend import coordinator, hyprpaper
 from backend.coordinator import ApplyOutcome
 from backend.media import GIF, STILL, VIDEO, media_kind
 from backend.prefs import PrefsStore
+from backend.restore import restore
 from backend.scanner import ScanError, check_folder, find_files, resolve_folder
 
 MEDIA = {STILL: "wallpapers", GIF: "GIFs", VIDEO: "videos", "all": "wallpapers"}
@@ -49,13 +50,20 @@ def _parser() -> argparse.ArgumentParser:
     apply.add_argument("fit_mode", nargs="?", help=" | ".join(hyprpaper.ALLOWED_FIT_MODES))
     end = commands.add_parser("stop-animation", help="end a GIF or video, which reveals the still below")
     end.add_argument("monitor", nargs="?", default=hyprpaper.ALL_MONITORS)
+    commands.add_parser("restore", help="show the last chosen wallpapers again")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    verb = "Assigned"
     try:
-        if args.command == "random":
+        if args.command == "restore":
+            verb, outcome = "Restored", restore()
+            if not outcome.results and outcome.error is None:
+                print("; ".join(outcome.notes))
+                return 0
+        elif args.command == "random":
             outcome = _random(args.monitor, args.media)
         elif args.command == "stop-animation":
             outcome = coordinator.stop_animation(args.monitor)
@@ -65,9 +73,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"quickshell-wallpaper: {error}", file=sys.stderr)
         return 1
     if not outcome.ok:
-        print(f"quickshell-wallpaper: {outcome.summary()}", file=sys.stderr)
+        print(f"quickshell-wallpaper: {outcome.summary(verb)}", file=sys.stderr)
         return 1
-    print(outcome.summary())
+    print(outcome.summary(verb))
     return 0
 
 

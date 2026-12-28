@@ -34,9 +34,10 @@ Usage: quickshell-wallpaper <command>
                     Apply this image, GIF or video. GIFs and videos cannot be tiled.
   stop-animation [monitor]
                     End the GIF or video, on all monitors by default. The still image below appears.
+  restore           Show the wallpapers again that were chosen last, for example at login.
 
 toggle and open start the picker when it does not run. Without a monitor the compositor chooses one.
-random, apply and stop-animation also work while it does not run.
+random, apply, stop-animation and restore also work while it does not run.
 EOT
 }
 
@@ -198,7 +199,7 @@ fi
 case $command in
     toggle | open | random | stop-animation) (($# <= 2)) || misuse "$command takes at most one monitor" ;;
     apply) (($# == 3 || $# == 4)) || misuse "apply takes a monitor, a path and at most a fit mode" ;;
-    close | refresh | start | stop | status) (($# == 1)) || misuse "$command takes no arguments" ;;
+    close | refresh | start | stop | status | restore) (($# == 1)) || misuse "$command takes no arguments" ;;
     help | -h | --help)
         usage
         exit
@@ -241,7 +242,7 @@ case $command in
             exit 1
         fi
         ;;
-    random | apply | stop-animation)
+    random | apply | stop-animation | restore)
         arguments=("${@:2}")
         # The backend runs in the checkout, where a relative path would mean another file.
         if [[ $command == apply && -n $3 && $3 != /* ]]; then arguments[1]=$PWD/$3; fi
