@@ -114,6 +114,8 @@ class ApplyOutcome:
     animations_left: dict[str, MotionAssignment | None] = field(default_factory=dict)
     # What was saved before this action. The only source of fit modes from an earlier session.
     saved_before: Saved = field(default_factory=dict)
+    # What is saved now, which is the same if saving failed.
+    saved_after: Saved = field(default_factory=dict)
 
     @property
     def before(self) -> dict[str, str]:
@@ -270,7 +272,7 @@ def _save_confirmed(plan: Plan, outcome: ApplyOutcome) -> None:
     if not outcome.results:
         return
     try:
-        saved = outcome.saved_before = saved_wallpapers.load_for_update()
+        saved = outcome.saved_before = outcome.saved_after = saved_wallpapers.load_for_update()
         changes = {}
         for name in sorted(monitors):
             before = saved.get(name, SavedWallpaper())
@@ -280,6 +282,7 @@ def _save_confirmed(plan: Plan, outcome: ApplyOutcome) -> None:
                 Assignment(animation.path, animation.fit_mode) if animation else None,
             )
         saved_wallpapers.save(saved, changes)
+        outcome.saved_after = {**saved, **changes}
     except WallpaperError as error:
         # The wallpaper itself did change, so this is no failure of the action.
         outcome.notes.append(f"Not saved for the next login: {error}")
@@ -287,8 +290,10 @@ def _save_confirmed(plan: Plan, outcome: ApplyOutcome) -> None:
 
 def _still_to_save(monitor: str, before: Assignment | None, outcome: ApplyOutcome) -> Assignment | None:
     path = outcome.seen_after.still(monitor)
+    if path == "" and monitor in outcome.connected:
+        return None
     if not path or is_motion(path):
-        # hyprpaper did not answer or shows nothing here, for example on a disconnected monitor.
+        # hyprpaper did not answer, or cannot know this monitor because it is disconnected.
         return before
     written = outcome.written.get(monitor)
     if written and written.path == path and monitor in outcome.accepted:

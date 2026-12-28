@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from conftest import ROOT, monitor
@@ -121,6 +122,32 @@ def test_undo_in_a_new_session_knows_the_saved_fit(fake, session, files):
     assert saved() == {"DP-1": ("b.png", "contain", "", "")}
 
 
+def test_undo_knows_a_newer_fit_from_another_process(fake, session, files):
+    ok(session.apply("DP-1", files["b"], "cover"))
+    ok(coordinator.apply_wallpapers({"DP-1": files["b"]}, "contain"))
+    ok(session.apply("DP-1", files["c"], "cover"))
+    ok(session.undo())
+    assert fake.wallpaper_requests[-1] == f"DP-1, {files['b']}, contain"
+    assert saved() == {"DP-1": ("b.png", "contain", "", "")}
+
+
+@pytest.mark.parametrize("animated", [False, True])
+def test_undo_knows_a_fit_that_could_not_be_saved(fake, moving, session, files, animated):
+    ok(session.apply("DP-1", files["c"], "cover"))
+    ok(session.apply("DP-1", files["b"], "cover"))
+    if animated:
+        ok(session.apply("DP-1", files["c"], "cover"))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(saved_wallpapers, "write_json", Mock(side_effect=OSError(28, "No space left")))
+        assert "Not saved" in ok(session.apply("DP-1", files["b"], "tile")).summary()
+    if animated:
+        # Saves the still below it too, but cannot know its fit.
+        ok(session.apply("DP-1", files["g"], "cover"))
+    ok(session.apply("DP-1", files["c"], "cover"))
+    ok(session.undo())
+    assert fake.wallpaper_requests[-1] == f"DP-1, {files['b']}, tile"
+
+
 def test_an_undo_that_turns_out_to_be_complete_is_saved(moving, session, files):
     ok(session.apply("DP-1", files["g"], "cover"))
     ok(session.apply("DP-1", files["b"], "cover"))
@@ -157,6 +184,24 @@ def test_disconnected_monitors_stay_saved(fake, moving, session, files):
     ok(session.apply("all", files["c"], "cover"))
     ok(session.stop_animation("all"))
     assert saved() == {"DP-1": ("c.png", "cover", "", ""), "DP-2": before}
+
+
+def test_a_still_that_is_gone_is_forgotten(fake, moving, session, files):
+    ok(session.apply("all", files["b"], "contain"))
+    # hyprpaper restarts without a wallpaper.
+    fake.set(active={})
+    ok(session.apply("DP-1", files["g"], "cover"))
+    assert saved() == {"DP-1": ("", "", "g.gif", "cover"), "DP-2": ("b.png", "contain", "", "")}
+    ok(session.stop_animation("DP-1"))
+    assert saved() == {"DP-2": ("b.png", "contain", "", "")}
+
+
+def test_a_still_that_hyprpaper_does_not_report_stays_saved(fake, moving, session, files):
+    ok(session.apply("DP-1", files["b"], "contain"))
+    ok(session.apply("DP-1", files["g"], "cover"))
+    fake.behave(listactive={"mode": "error"})
+    ok(session.stop_animation("DP-1"))
+    assert saved() == {"DP-1": ("b.png", "contain", "", "")}
 
 
 def test_stop_all_forgets_an_animation_that_could_not_be_restored(fake, moving, session, files):
