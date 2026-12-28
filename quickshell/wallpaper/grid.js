@@ -15,11 +15,13 @@ function isOfMedia(item, media) { return !media || media === "all" || (item.medi
 
 function isMotion(item) { return !isOfMedia(item, "still") }
 
-// filter: {query, favoritesOnly, orientation, media}; favorites: an object with the favorite paths as keys.
+// filter: {query, favoritesOnly, orientation, media, heldPath}; favorites: an object with the favorite paths as keys.
+// The item at heldPath matches any orientation while its own is still being checked.
 function matches(item, filter, favorites) {
     if (!isOfMedia(item, filter.media)) return false
     if (filter.favoritesOnly && !favorites[item.path]) return false
-    if (filter.orientation && filter.orientation !== "any" && item.orientation !== filter.orientation) return false
+    const held = item.path === filter.heldPath && item.metadata_state === "pending"
+    if (!held && filter.orientation && filter.orientation !== "any" && item.orientation !== filter.orientation) return false
     const query = (filter.query ?? "").trim().toLowerCase()
     return !query || item.display_name.toLowerCase().includes(query) || item.rel_path.toLowerCase().includes(query)
 }

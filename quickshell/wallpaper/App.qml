@@ -80,6 +80,9 @@ FocusScope {
     property int currentIndex: -1
     property var current: null
     property string chosenPath: "" // of the row that the user or a random pick chose; it survives a filter that hides it
+    // {path, filter} of the highlighted video that a new scan of the same folder has to check again. Its orientation is
+    // unknown meanwhile, so it stays shown until that is known or the user changes a filter.
+    property var held: null
     property string target: "all"
     readonly property var reference: Grid.referenceMonitor(monitors, target)
 
@@ -329,6 +332,7 @@ FocusScope {
         rows = []
         rowIndex = null
         listModel.clear()
+        held = null
         chosenPath = ""
         select(-1)
     }
@@ -336,6 +340,7 @@ FocusScope {
     function ingest(incoming) {
         const first = itemCount === 0
         const stayAtTop = grid.atTop && !chosenPath
+        const shownBefore = seen ? grid.shownHeight(currentIndex) : 0
         const fresh = []
         const changed = []
         for (const each of incoming) {
@@ -346,6 +351,9 @@ FocusScope {
             const kept = known && !each.corrupt ? known : {thumbUrl: each.thumb_url, thumbRev: 0, thumbError: ""}
             const item = Object.assign({}, each, {thumbUrl: kept.thumbUrl, thumbRev: kept.thumbRev, thumbError: kept.thumbError})
             itemsByPath[item.path] = item
+            if (seen && item.metadata_state === "pending" && item.path === current?.path)
+                held = {path: item.path, filter: JSON.stringify(filter())}
+            else releaseChecked(item)
             if (known) changed.push(item)
             else fresh.push(item)
         }
@@ -358,6 +366,8 @@ FocusScope {
         if (changed.length || added.length) {
             reselect()
             if (stayAtTop) grid.showTop()
+            // Without a known size it can be sorted out of view.
+            if (isHeldCurrent() && grid.shownHeight(currentIndex) < shownBefore) grid.show(currentIndex)
         }
         prioritizeSoon()
         if (first && fresh.length) {
@@ -372,10 +382,12 @@ FocusScope {
         items = kept
         itemsByPath = Grid.keyed(kept.map(item => [item.path, item]))
         itemCount = kept.length
+        if (held && !itemsByPath[held.path]) held = null
         showRows(rows.filter(item => !unwanted(item)))
     }
 
     function filter() { return {query: query, favoritesOnly: favoritesOnly, orientation: orientation, media: media} }
+    function rowFilter() { return Object.assign(filter(), {heldPath: held?.path ?? ""}) }
     function comparator() { return Grid.comparator(prefs.sort, prefs.sort_dir, Grid.monitorAspect(reference)) }
 
     function toRow(item) {
@@ -390,7 +402,7 @@ FocusScope {
         if (from < 0) return false
         rows.splice(from, 1)
         rowIndex = null
-        if (!Grid.matches(item, filter(), favorites)) {
+        if (!Grid.matches(item, rowFilter(), favorites)) {
             listModel.remove(from)
             return true
         }
@@ -435,7 +447,8 @@ FocusScope {
     }
 
     function arrange() {
-        showRows(Grid.filterItems(items, filter(), favorites).sort(comparator()))
+        if (held && held.filter !== JSON.stringify(filter())) held = null
+        showRows(Grid.filterItems(items, rowFilter(), favorites).sort(comparator()))
         grid.show(currentIndex)
     }
 
@@ -455,10 +468,15 @@ FocusScope {
     }
 
     // The same wallpaper stays current wherever it went. Until the user chose one, it is the first.
-    function reselect(path = chosenPath) {
+    // One that is held keeps the selection even if it was only highlighted in place of a hidden choice.
+    function reselect(path = isHeldCurrent() ? held.path : chosenPath) {
         const index = path ? rowOf(path) : 0
         select(rows.length ? Math.max(0, index) : -1)
     }
+
+    function isHeldCurrent() { return held !== null && held.path === current?.path }
+
+    function releaseChecked(item) { if (held?.path === item.path && item.metadata_state !== "pending") held = null }
 
     function choose(index) {
         select(index)
@@ -480,6 +498,7 @@ FocusScope {
         const shownBefore = grid.shownHeight(currentIndex)
         const fields = Grid.keyed(Grid.MEDIA_FIELDS.filter(key => message[key] !== undefined).map(key => [key, message[key]]))
         const item = replaceItem(known, message.corrupt ? Object.assign(fields, {thumbUrl: "", thumbError: ""}) : fields)
+        releaseChecked(item)
         // It can only now match the orientation.
         if (!updateRow(item)) insertRows(Grid.filterItems([item], filter(), favorites))
         // This comes at any time, so unlike a scan it must not put another wallpaper under the user's Enter key.
