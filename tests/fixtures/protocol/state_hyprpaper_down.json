@@ -29,7 +29,7 @@
   "animations": {},
   "motion": {
     "available": false,
-    "error": "Animated wallpapers need gslapper-qsw, which was not found. An unmodified gslapper cannot replace it. See packaging/gslapper/README.md",
+    "error": "Animated wallpapers need gslapper-qsw, which was not found. An unmodified gslapper cannot replace it. See https://github.com/Firstp1ck/quickshell-wallpaper/blob/main/packaging/gslapper/README.md",
     "video_error": ""
   },
   "motion_timeout_ms": 63500,
