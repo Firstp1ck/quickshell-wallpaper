@@ -33,9 +33,11 @@ from backend.media import (
     UNAVAILABLE,
     VIDEO,
     CancelledJobError,
+    FileChangedError,
+    FileKey,
     MediaCache,
     MediaInfo,
-    file_key,
+    check_unchanged,
     probe_video,
     render_video_poster,
 )
@@ -124,6 +126,7 @@ class ThumbJob:
     mtime_ns: int
     size_bytes: int
     kind: str = STILL
+    source_key: FileKey | None = None
 
 
 class _ThumbWorkerProcess:
@@ -142,6 +145,7 @@ class _ThumbWorkerProcess:
                     "mtime_ns": job.mtime_ns,
                     "size_bytes": job.size_bytes,
                     "kind": job.kind,
+                    "source_key": job.source_key,
                 },
                 ensure_ascii=True,
             ).encode("ascii")
@@ -215,6 +219,7 @@ class VideoJob:
     """``info`` is None until the video was probed."""
 
     path: str
+    source_key: FileKey
     poster: str
     info: MediaInfo | None
     has_poster: bool = False
@@ -264,12 +269,13 @@ class VideoPool:
             for item in items:
                 if item.corrupt:
                     continue
-                poster = self._cache.path_for(item.path, item.mtime_ns, item.size_bytes, VIDEO)
+                key = item.source_key
+                poster = self._cache.poster_path_for(key, VIDEO)
                 # A poster outlives the helper but its metadata does not, so a hit may still need a probe.
-                has_poster = os.path.exists(poster)
+                has_poster = os.path.exists(poster) and _is_unchanged(key)
                 pending = item.metadata_state == PENDING
-                info = None if pending else self._known(item.path)
-                job = VideoJob(item.path, poster, info, has_poster)
+                info = None if pending else self._media_cache.get(key)
+                job = VideoJob(item.path, key, poster, info, has_poster)
                 if has_poster:
                     self._cache.touch_if_stale(poster)
                     hits.append(job)
@@ -296,12 +302,6 @@ class VideoPool:
     def shutdown(self) -> None:
         self.reset(None)
         self._executor.shutdown(wait=True, cancel_futures=True)
-
-    def _known(self, path: str) -> MediaInfo | None:
-        try:
-            return self._media_cache.get(file_key(path, os.stat(path)))
-        except OSError:
-            return None
 
     def _take(self) -> tuple[int, VideoJob, threading.Event] | None:
         with self._lock:
@@ -336,7 +336,7 @@ class VideoPool:
     def _run(self, generation: int, job: VideoJob, is_cancelled: Callable[[], bool]) -> None:
         info = job.info
         if info is None:
-            info = self._probe(job.path, is_cancelled)
+            info = self._probe(job.source_key, is_cancelled)
             self._gate.emit(
                 generation, {"event": "media_ready", "path": job.path, **media_fields(info)}
             )
@@ -347,7 +347,9 @@ class VideoPool:
             try:
                 if not info.playable:
                     raise RuntimeError(info.error)
+                check_unchanged(job.source_key)
                 jpeg = render_video_poster(job.path, info, THUMB_SIZE, is_cancelled=is_cancelled)
+                check_unchanged(job.source_key)
                 self._cache.store(job.poster, jpeg)
             except CancelledJobError:
                 raise
@@ -361,15 +363,16 @@ class VideoPool:
         if not job.has_poster:
             self._emit_thumb(generation, job.path, "" if error else file_url(job.poster), error)
 
-    def _probe(self, path: str, is_cancelled: Callable[[], bool]) -> MediaInfo:
+    def _probe(self, key: FileKey, is_cancelled: Callable[[], bool]) -> MediaInfo:
         try:
-            # Taken before the probe, so a file replaced meanwhile gets a new key and a new probe.
-            key = file_key(path, os.stat(path))
-            info = self._media_cache.get(key) or probe_video(path, is_cancelled=is_cancelled)
+            check_unchanged(key)
+            info = self._media_cache.get(key) or probe_video(key[0], is_cancelled=is_cancelled)
+            # The probe opened the path again, so it may have seen a replacement.
+            check_unchanged(key)
         except CancelledJobError:
             raise
-        except OSError as error:
-            return MediaInfo(UNAVAILABLE, error=f"Cannot open the video: {error.strerror}")
+        except FileChangedError as error:
+            return MediaInfo(UNAVAILABLE, error=str(error))
         # Every pending row needs an answer, also when a tool reports something unforeseen.
         except Exception as error:
             traceback.print_exc()
@@ -381,6 +384,14 @@ class VideoPool:
         self._gate.emit(
             generation, {"event": "thumb_ready", "path": path, "thumb_url": url, "error": error}
         )
+
+
+def _is_unchanged(key: FileKey) -> bool:
+    try:
+        check_unchanged(key)
+    except FileChangedError:
+        return False
+    return True
 
 
 class ThumbnailPool:
@@ -445,12 +456,15 @@ class ThumbnailPool:
             for item in items:
                 if item.corrupt or item.media_kind == VIDEO:
                     continue
-                job = ThumbJob(item.path, item.mtime_ns, item.size_bytes, item.media_kind)
+                still, key = item.media_kind == STILL, item.source_key
+                job = ThumbJob(item.path, item.mtime_ns, item.size_bytes, item.media_kind, key)
                 if self._use_subprocesses:
-                    name = self._cache.filename_for(
-                        item.path, item.mtime_ns, item.size_bytes, item.media_kind
+                    name = (
+                        self._cache.filename_for(item.path, item.mtime_ns, item.size_bytes)
+                        if still
+                        else self._cache.poster_filename_for(key, item.media_kind)
                     )
-                    if name in self._existing:
+                    if name in self._existing and (still or _is_unchanged(key)):
                         target = os.path.join(self._cache.directory, name)
                         try:
                             st = os.stat(target)

@@ -14,6 +14,7 @@ import os
 import re
 import selectors
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -27,6 +28,7 @@ from backend.raster import (
     ApplyDeadlineError,
     WallpaperError,
     WallpaperValidationError,
+    open_regular,
 )
 
 STILL, GIF, VIDEO = "still", "gif", "video"
@@ -46,6 +48,7 @@ MAX_POSTER_OUTPUT = 2 * 1024 * 1024
 MAX_STDERR = 16 * 1024
 TOOL_EXIT_TIMEOUT = 0.5
 CANCEL_POLL_SECONDS = 0.05
+EXIT_POLL_SECONDS = 0.005
 # One packet is not enough where the file starts in the middle of a group of pictures.
 PROBE_PACKETS = 16
 MEDIA_CACHE_LIMIT = 16384
@@ -57,7 +60,8 @@ INPUT_LIMITS = (
     "-threads", "1",
 )
 PROBE_ENTRIES = (
-    "stream=index,width,height,sample_aspect_ratio,duration"
+    "stream=index,codec_name,codec_tag_string,width,height,coded_width"
+    ",sample_aspect_ratio,duration"
     ":stream_side_data=rotation,displaymatrix:format=duration:frame=width"
 )
 TOO_LARGE = re.compile(r"Picture size (\d+)x(\d+) exceeds specified max pixel count")
@@ -67,6 +71,10 @@ FileKey = tuple[str, int, int, int, int, int]
 
 class MediaUnavailableError(WallpaperValidationError):
     """The file could not be checked, which says nothing about the file itself."""
+
+
+class FileChangedError(MediaUnavailableError):
+    """The path no longer holds the file that was listed."""
 
 
 class ToolTimeoutError(WallpaperError):
@@ -155,6 +163,17 @@ def file_key(path: str, info: os.stat_result) -> FileKey:
     return (path, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
 
 
+def check_unchanged(key: FileKey) -> None:
+    """Raise FileChangedError unless the path still holds the file ``key`` was made from."""
+    path = key[0]
+    try:
+        if file_key(path, os.stat(path)) == key:
+            return
+    except OSError as error:
+        raise FileChangedError(f"Cannot open the file: {error.strerror}") from error
+    raise FileChangedError("The file changed after it was listed")
+
+
 # Host tools -----------------------------------------------------------------
 
 
@@ -169,7 +188,7 @@ def run_tool(
     is_cancelled: Callable[[], bool] = _never,
     cwd: str | None = None,
 ) -> ToolResult:
-    """Run a command to its end; it never outlives this call.
+    """Run a command to its end; neither it nor its process group outlives this call.
 
     Raises ToolTimeoutError, CancelledJobError, or WallpaperError if the command
     cannot start or writes more than ``max_output`` bytes. Only the end of a
@@ -213,18 +232,28 @@ def run_tool(
                     if len(output) > max_output:
                         raise WallpaperError(f"{name} returned too much data")
                     del errors[:-MAX_STDERR]
-        while True:
-            seconds = wait_seconds()
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                return ToolResult(process.wait(seconds), bytes(output), bytes(errors))
+        while not _has_exited(process.pid):
+            time.sleep(min(EXIT_POLL_SECONDS, wait_seconds()))
     finally:
-        if process.returncode is None:
-            process.kill()
-            # A process stuck in the kernel, such as on a dead network mount, must not block us.
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                process.wait(TOOL_EXIT_TIMEOUT)
+        # A tool may be a wrapper script whose children outlive it. Only an unreaped
+        # leader guarantees that the group id was not given to another process.
+        with contextlib.suppress(OSError):
+            os.killpg(process.pid, signal.SIGKILL)
+        # A process stuck in the kernel, such as on a dead network mount, must not block us.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(TOOL_EXIT_TIMEOUT)
         process.stdout.close()
         process.stderr.close()
+    return ToolResult(process.returncode, bytes(output), bytes(errors))
+
+
+def _has_exited(pid: int) -> bool:
+    """Whether a child has ended, leaving it unreaped."""
+    try:
+        return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None
+    except ChildProcessError:
+        # The kernel reaps children itself if the parent process ignores SIGCHLD.
+        return True
 
 
 def _find_tool(name: str, purpose: str) -> str:
@@ -262,8 +291,7 @@ def probe_video(
 def _probe(path: str, timeout: float, is_cancelled: Callable[[], bool]) -> MediaInfo:
     try:
         # ffprobe reports an unreadable file like a damaged one.
-        with open(path, "rb"):
-            pass
+        open_regular(path).close()
     except OSError as error:
         raise MediaUnavailableError(f"Cannot open the video: {error.strerror}") from error
     command = (
@@ -287,10 +315,16 @@ def _probe(path: str, timeout: float, is_cancelled: Callable[[], bool]) -> Media
         if too_large := TOO_LARGE.search(os.fsdecode(result.stderr)):
             width, height = (int(side) for side in too_large.groups())
             return MediaInfo(READY, width, height, error=_too_large(width, height))
-        reason = _reason(result, path)
-        # A codec this ffmpeg was built without says nothing about the file.
-        state = UNAVAILABLE if "Unsupported codec" in reason else CORRUPT
-        return MediaInfo(state, error=f"Cannot read the video: {reason}")
+        # ffprobe reports coded_width only for a stream it has a decoder for. Its warning about
+        # a missing one is hidden at this log level and may concern a stream that is not played.
+        if report.get("streams") and "coded_width" not in report["streams"][0]:
+            stream = report["streams"][0]
+            codec = stream.get("codec_name") or stream.get("codec_tag_string") or "unknown"
+            # A codec this ffmpeg was built without says nothing about the file.
+            return MediaInfo(
+                UNAVAILABLE, error=f"The installed ffmpeg cannot decode this video's codec ({codec})"
+            )
+        return MediaInfo(CORRUPT, error=f"Cannot read the video: {_reason(result, path)}")
     return _describe(report["streams"][0], report.get("format", {}))
 
 
