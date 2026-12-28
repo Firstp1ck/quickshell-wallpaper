@@ -120,6 +120,8 @@ Use the **Media** list to show only stills, GIFs or videos. Each monitor can pla
 
 Click **Stop animation** to end what plays on the target monitor and show the still behind it. An animation keeps playing when you close or stop the picker. It ends when you log out or unplug the monitor, and it doesn't start again by itself. After you plug the monitor back in, hyprpaper shows a still.
 
+A GIF or video can cover desktop widgets that use the `bottom` layer, because the player uses it too. They are visible again after you stop the animation. Put widgets that must stay visible on the `top` layer.
+
 `Tile` works only with stills. Rotated or mirrored videos, files with non-square pixels and videos without a picture are refused, because the player would show them wrongly. See the [full list of limits](TECHNICAL.md#gifs-and-videos).
 
 ### Random wallpapers and multi-monitor shuffle

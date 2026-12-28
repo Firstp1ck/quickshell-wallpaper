@@ -32,7 +32,16 @@
 
 ## Animated wallpapers
 
-Not run with the integrated picker yet. Use a disposable Hyprland session with two outputs, hyprpaper, `gslapper-qsw`, FFmpeg and generated test clips. Add a result to the table above after a workflow has been run.
+These passed with the real picker in an isolated session with Hyprland 0.57.2, hyprpaper 0.8.5 and the patched gSlapper 1.6.0:
+
+- Open the picker, change from a GIF to a video, use Peek, move the picker to the other monitor, reopen it and press Undo.
+- Stop the picker, then end the animation with `quickshell-wallpaper stop-animation`.
+- Play an animation with a panel and a widget on the `top` layer. Both stayed visible. A widget that was already on the `bottom` layer was covered and came back after the stop.
+- Use a fullscreen window while an animation plays.
+
+A Wayland trace showed that the player has an empty pointer region, so it should not take clicks. Physical clicks on the desktop were not tested.
+
+The table lists the full set of checks. A row has not passed as a whole unless everything in it is named above. Use a disposable Hyprland session with two outputs, hyprpaper, `gslapper-qsw`, FFmpeg and generated test clips, and add the result here after a run.
 
 | Workflow | Expected result |
 | --- | --- |

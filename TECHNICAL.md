@@ -79,6 +79,7 @@ hyprpaper keeps showing the still on the `background` layer. Each animated monit
 - If a player crashes, the still appears. The picker reads the new state on the next refresh or change.
 - Unplugging a monitor ends its animation, and plugging it back in does not restart it. Logging out ends everything. Nothing is restored at the next login.
 - The players keep running behind a fullscreen window. There is no automatic pause.
+- Widgets on the `bottom` layer share it with the player, so an animation can cover them until you stop it. Use the `top` layer for widgets that must stay visible.
 
 #### Update or go back to stills
 
