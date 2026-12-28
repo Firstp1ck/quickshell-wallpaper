@@ -1,0 +1,39 @@
+{
+  "event": "apply_result",
+  "request_id": "shuffle-2",
+  "ok": false,
+  "action": "shuffle",
+  "summary": "Assigned rain.gif to DP-1 (Cover); DP-2 failed: The renderer ended before it showed anything",
+  "per_monitor": [
+    {
+      "ok": true,
+      "monitor": "DP-1",
+      "status": "confirmed",
+      "requested_path": "/home/user/Pictures/Wallpapers/rain.gif",
+      "observed_path": "/home/user/Pictures/Wallpapers/rain.gif",
+      "fit_mode": "cover",
+      "changed": true,
+      "error": null
+    },
+    {
+      "ok": false,
+      "monitor": "DP-2",
+      "status": "failed",
+      "requested_path": "/home/user/Pictures/Wallpapers/ocean.mp4",
+      "observed_path": "/home/user/Pictures/Wallpapers/city lights.png",
+      "fit_mode": "cover",
+      "changed": false,
+      "error": "The renderer ended before it showed anything"
+    }
+  ],
+  "active": {
+    "DP-1": "/home/user/Pictures/Wallpapers/rain.gif",
+    "DP-2": "/home/user/Pictures/Wallpapers/city lights.png"
+  },
+  "animations": {
+    "DP-1": "/home/user/Pictures/Wallpapers/rain.gif"
+  },
+  "undo_depth": 1,
+  "error": "DP-2: The renderer ended before it showed anything",
+  "chosen_path": "/home/user/Pictures/Wallpapers/rain.gif"
+}

@@ -23,8 +23,10 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from typing import BinaryIO
 
-from backend import hyprpaper
-from backend.hyprpaper import ApplyOutcome, Assignment, Budget, Monitor, Plan, Snapshot
+from backend import coordinator, hyprpaper
+from backend.coordinator import ApplyOutcome
+from backend.hyprpaper import Monitor
+from backend.layers import motion_timeout_ms, observe_now
 from backend.media import (
     CORRUPT,
     GIF,
@@ -41,8 +43,9 @@ from backend.media import (
     probe_video,
     render_video_poster,
 )
+from backend.motion import motion_capability
 from backend.prefs import PrefsStore
-from backend.raster import PROJECT_ROOT, RasterDecoder, WallpaperValidationError
+from backend.raster import PROJECT_ROOT
 from backend.scanner import (
     ScanError,
     WallpaperItem,
@@ -55,9 +58,9 @@ from backend.scanner import (
 )
 from backend.theme import ThemeWatcher
 from backend.thumbs import THUMB_SIZE, ThumbnailCache
+from backend.undo import ApplySession
 
 PROTOCOL_VERSION = 1
-MAX_UNDO_DEPTH = 50
 THUMB_WORKERS = min(8, max(2, (os.cpu_count() or 4) // 2))
 THUMB_IDLE_REAP_SECONDS = 1.5
 # Each job runs one ffprobe and one ffmpeg, so a folder of videos must not take every core.
@@ -708,102 +711,6 @@ class ScanWorker:
             emit("scan_error", folder=folder, error=f"Scan failed: {error}")
 
 
-# Applying -------------------------------------------------------------------
-
-
-class ApplySession:
-    """Applies wallpapers and owns the in-memory Undo stack.
-
-    Not thread-safe: only the apply worker may use it.
-    """
-
-    def __init__(self) -> None:
-        self._undo: list[dict[str, Assignment]] = []
-        # listactive does not report fit modes, so remember those applied in this session.
-        self._applied: dict[str, Assignment] = {}
-
-    @property
-    def undo_depth(self) -> int:
-        return len(self._undo)
-
-    def apply(self, target: str, path: str, fit_mode: str) -> ApplyOutcome:
-        return self._remember(hyprpaper.apply_wallpapers({target: path}, fit_mode))
-
-    def random(self, target: str, candidates: list[str], fit_mode: str) -> ApplyOutcome:
-        planner = hyprpaper.random_planner(candidates, target, fit_mode)
-        return self._remember(hyprpaper.apply_plan(planner))
-
-    def shuffle(self, candidates: list[str], fit_mode: str) -> ApplyOutcome:
-        return self._remember(
-            hyprpaper.apply_plan(hyprpaper.shuffle_planner(candidates, fit_mode))
-        )
-
-    def undo(self) -> ApplyOutcome:
-        if not self._undo:
-            return hyprpaper.rejected("Nothing to undo")
-        entry = self._undo[-1]
-
-        def planner(snapshot: Snapshot, budget: Budget) -> Plan:
-            plan = Plan({})
-            decoded: set[str] = set()
-            with RasterDecoder() as decoder:
-                for monitor, prior in entry.items():
-                    if monitor not in snapshot.names:
-                        plan.skipped[monitor] = "monitor is no longer connected"
-                        continue
-                    try:
-                        path = hyprpaper.validate_wallpaper_path(prior.path)
-                        if path not in decoded:
-                            decoder.validate(path, budget.before_final_query())
-                            decoded.add(path)
-                    # Running out of time says nothing about the file, so that error
-                    # ends the undo and keeps the entry.
-                    except WallpaperValidationError as error:
-                        plan.skipped[monitor] = str(error)
-                        continue
-                    plan.assignments[monitor] = Assignment(path, prior.fit_mode)
-            return plan
-
-        outcome = hyprpaper.apply_plan(planner, allow_no_monitors=True)
-        self._remember_fit_modes(outcome)
-        # Skipped monitors can never be restored, so only real failures stay for a retry.
-        # Without results nothing was attempted and the whole entry is still valid.
-        if outcome.results:
-            restored_or_skipped = {
-                r.monitor
-                for r in outcome.results
-                if r.status == "skipped" or r.observed_path == r.requested_path
-            }
-            remaining = {m: prior for m, prior in entry.items() if m not in restored_or_skipped}
-            if remaining:
-                self._undo[-1] = remaining
-            else:
-                self._undo.pop()
-        return outcome
-
-    def _remember(self, outcome: ApplyOutcome) -> ApplyOutcome:
-        # A monitor without an earlier wallpaper has nothing hyprpaper could restore.
-        entry = {
-            monitor: Assignment(path, self._fit_mode_of(monitor, path))
-            for monitor, path in outcome.previous.items()
-            if path
-        }
-        if entry:
-            self._undo = [*self._undo, entry][-MAX_UNDO_DEPTH:]
-        self._remember_fit_modes(outcome)
-        return outcome
-
-    def _remember_fit_modes(self, outcome: ApplyOutcome) -> None:
-        for result in outcome.results:
-            shows_request = result.changed and result.observed_path == result.requested_path
-            if result.ok or shows_request:
-                self._applied[result.monitor] = Assignment(result.requested_path, result.fit_mode)
-
-    def _fit_mode_of(self, monitor: str, path: str) -> str:
-        applied = self._applied.get(monitor)
-        return applied.fit_mode if applied and applied.path == path else "cover"
-
-
 # Requests -------------------------------------------------------------------
 
 
@@ -860,6 +767,7 @@ class Helper:
             "apply": self._queue_apply,
             "random": self._queue_apply,
             "shuffle": self._queue_apply,
+            "stop_animation": self._queue_apply,
             "undo": self._queue_apply,
             "set_prefs": self._set_prefs,
             "toggle_favorite": self._toggle_favorite,
@@ -980,23 +888,30 @@ class Helper:
 
     def _emit_state(self, request: dict) -> None:
         errors: list[str] = []
-        active = None
         try:
             self._monitors = hyprpaper.get_monitors()
         except hyprpaper.WallpaperError as error:
             errors.append(f"Monitors: {error}")
-        try:
-            active = hyprpaper.get_active()
-        except hyprpaper.WallpaperError as error:
-            detail = str(error)
+        observation = observe_now()
+        if detail := observation.still_error:
             errors.append(detail if detail.lower().startswith("hyprpaper") else f"hyprpaper: {detail}")
+        if detail := observation.motion_error():
+            errors.append(f"Animations: {detail}")
+        capability = motion_capability()
         prefs = self._prefs.data
         self._emit(
             {
                 "event": "state",
                 "id": _echo(request, "id", str, int),
                 "monitors": [monitor.to_dict() for monitor in self._monitors],
-                "active": active,
+                "active": observation.active(),
+                "animations": observation.animations(),
+                "motion": {
+                    "available": capability.available,
+                    "error": capability.error,
+                    "video_error": capability.video_error,
+                },
+                "motion_timeout_ms": motion_timeout_ms(len(self._monitors)),
                 "prefs": prefs,
                 "folder": resolve_folder(prefs["folder"]),
                 "undo_depth": self._session.undo_depth,
@@ -1012,13 +927,16 @@ class Helper:
             run = self._apply_call(action, request)
         except RequestError as error:
             # Answer with a result so the picker does not stay in its applying state.
-            run = functools.partial(hyprpaper.rejected, str(error))
+            run = functools.partial(coordinator.rejected, str(error))
         self._apply_queue.put(lambda: self._run_action(request_id, action, run))
 
     def _apply_call(self, action: str, request: dict) -> Callable[[], ApplyOutcome]:
         session = self._session
         if action == "undo":
             return session.undo
+        if action == "stop_animation":
+            target = _field(request, "target", str)
+            return lambda: session.stop_animation(target)
         fit_mode = _field(request, "fit_mode", str)
         if action == "shuffle":
             candidates = _paths(request, "candidates")
@@ -1037,7 +955,7 @@ class Helper:
             outcome = run()
         except Exception as error:
             traceback.print_exc()
-            outcome = hyprpaper.rejected(f"{action} failed: {error}")
+            outcome = coordinator.rejected(f"{action} failed: {error}")
         self._emit(
             {
                 "event": "apply_result",
@@ -1047,6 +965,7 @@ class Helper:
                 "summary": outcome.summary("Restored" if action == "undo" else "Assigned"),
                 "per_monitor": [result.to_dict() for result in outcome.results],
                 "active": outcome.after,
+                "animations": outcome.animations,
                 "undo_depth": self._session.undo_depth,
                 "error": outcome.error_text(),
                 "chosen_path": outcome.chosen_path,

@@ -151,6 +151,26 @@
         "sample_aspect": "1:1"
       },
       {
+        "path": "/home/user/Pictures/Wallpapers/poster.gif",
+        "display_name": "poster.gif",
+        "rel_path": "poster.gif",
+        "width": 12000,
+        "height": 9000,
+        "size_bytes": 31457280,
+        "mtime_ns": 1765999999999999993,
+        "aspect": 1.3333,
+        "orientation": "landscape",
+        "corrupt": false,
+        "thumb_url": "",
+        "media_kind": "gif",
+        "metadata_state": "ready",
+        "media_error": "Image is too large: 12000×9000 exceeds 100 megapixels",
+        "duration_ms": 0,
+        "rotation": 0,
+        "mirrored": false,
+        "sample_aspect": "1:1"
+      },
+      {
         "path": "/home/user/Pictures/Wallpapers/rain.gif",
         "display_name": "rain.gif",
         "rel_path": "rain.gif",
@@ -176,7 +196,7 @@
     "event": "scan_done",
     "generation": 5,
     "folder": "/home/user/Pictures/Wallpapers",
-    "total": 8,
+    "total": 9,
     "corrupt": 1,
     "duplicates": 0,
     "unreadable_dirs": 0

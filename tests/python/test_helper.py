@@ -261,6 +261,7 @@ def test_every_documented_request_succeeds(helper, fake, make_image, walls):
         "apply-1": {"DP-1": city},
         "random-1": {"DP-1": forest, "DP-2": forest},
         "shuffle-1": {"DP-1": city, "DP-2": forest},
+        "stop-1": {"DP-1": city, "DP-2": forest},
         "undo-1": {"DP-1": forest, "DP-2": forest},
     }
     assert set(expected) == {r["request_id"] for r in requests if "request_id" in r}

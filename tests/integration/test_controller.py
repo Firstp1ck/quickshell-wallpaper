@@ -356,6 +356,15 @@ def test_wallpaper_commands_refresh_a_running_picker(desk):
     assert desk.active == {"DP-1": a, "DP-2": b}
 
 
+def test_stop_animation_refreshes_a_running_picker(desk):
+    assert desk.run("start")[0] == 0
+    status, output, errors = desk.run("stop-animation", "DP-1")
+    assert (status, errors) == (0, "") and output == "No animation was playing on DP-1\n"
+    wait_until(lambda: refreshes(desk) == 1)
+    status, _output, errors = desk.run("random", "--media", "video")
+    assert status == 1 and "found" in errors
+
+
 def test_a_picker_that_hangs_does_not_delay_a_wallpaper(desk):
     path = desk.image("a.png")
     desk.set("instance", "closed")
@@ -394,11 +403,21 @@ def test_the_exit_status_of_the_backend_is_kept(desk):
     executable(desk.base / "tools" / "python3", f'#!{shutil.which("bash")}\nprintf "%s|" "$PWD" "$@"\nexit 7\n')
     assert desk.run("apply", "all", "/x", "") == (7, f"{ROOT}|-B|-m|backend.cli|apply|--|all|/x||", "")
     assert desk.run("random") == (7, f"{ROOT}|-B|-m|backend.cli|random|--|", "")
+    for arguments, forwarded in (
+        (["random", "--media", "gif"], "random|--media|gif|--"),
+        (["random", "--media=all", "-weird"], "random|--media|all|--|-weird"),
+        (["random", "--media", "still", ""], "random|--media|still|--|"),
+        (["stop-animation"], "stop-animation|--"),
+        (["stop-animation", "-weird"], "stop-animation|--|-weird"),
+    ):
+        assert desk.run(*arguments) == (7, f"{ROOT}|-B|-m|backend.cli|{forwarded}|", "")
 
 
 def test_usage(desk):
     for arguments in ([], ["frobnicate"], ["toggle", "a", "b"], ["random", "a", "b"], ["close", "a"], ["status", "a"],
-                      ["apply"], ["apply", "all"], ["apply", "all", "/x", "cover", "y"]):
+                      ["apply"], ["apply", "all"], ["apply", "all", "/x", "cover", "y"],
+                      ["random", "--media"], ["random", "--media", "audio"], ["random", "--media="],
+                      ["random", "--media", "gif", "a", "b"], ["stop-animation", "a", "b"]):
         status, output, errors = desk.run(*arguments)
         assert (status, output) == (2, "") and "Usage: quickshell-wallpaper" in errors
     status, output, errors = desk.run("--help")

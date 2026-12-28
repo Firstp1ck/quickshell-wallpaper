@@ -1,0 +1,214 @@
+"""Undo of animations and the stills below them."""
+
+import os
+
+import pytest
+from conftest import monitor
+from motion_fake import FakeMotion
+
+from backend.media import MediaUnavailableError
+from backend.motion import MotionCapability
+from backend.undo import ApplySession
+
+
+@pytest.fixture
+def moving(monkeypatch):
+    return FakeMotion(monkeypatch)
+
+
+@pytest.fixture
+def session():
+    return ApplySession()
+
+
+@pytest.fixture
+def files(fake, make_image, walls):
+    paths = {name[0]: make_image(name) for name in ("a.png", "b.png", "c.png")}
+    for name in ("g.gif", "v.mp4"):
+        (walls / name).write_bytes(b"checked by the fake")
+        paths[name[0]] = str(walls / name)
+    fake.set(monitors=[monitor("DP-1", focused=True)], active={"DP-1": paths["a"]})
+    return paths
+
+
+def apply(session, path, fit_mode="cover", target="DP-1"):
+    outcome = session.apply(target, path, fit_mode)
+    assert outcome.ok, outcome.error_text()
+    return outcome
+
+
+def undo(session, depth):
+    outcome = session.undo()
+    assert outcome.ok, outcome.error_text()
+    assert session.undo_depth == depth
+    return outcome
+
+
+def test_animation_then_another_still_twice_back(fake, moving, session, files):
+    apply(session, files["g"], "contain")
+    apply(session, files["b"])
+    outcome = undo(session, 1)
+    assert outcome.after == {"DP-1": files["g"]} and moving.running["DP-1"].fit_mode == "contain"
+    assert fake.active == {"DP-1": files["a"]}, "the still below is back as well"
+    assert undo(session, 0).after == {"DP-1": files["a"]}
+
+
+def test_animation_then_the_same_still_twice_back(fake, moving, session, files):
+    apply(session, files["g"])
+    apply(session, files["a"], "cover")
+    assert undo(session, 1).after == {"DP-1": files["g"]}
+    assert undo(session, 0).after == {"DP-1": files["a"]} == fake.active
+
+
+def test_animations_in_a_row_and_a_new_fit(fake, moving, session, files):
+    apply(session, files["g"])
+    apply(session, files["g"], "contain")
+    apply(session, files["v"])
+    assert session.undo_depth == 3
+    undo(session, 2)
+    assert moving.names == {"DP-1": "g.gif"} and moving.running["DP-1"].fit_mode == "contain"
+    undo(session, 1)
+    assert moving.running["DP-1"].fit_mode == "cover"
+    undo(session, 0)
+    assert moving.running == {} and fake.wallpaper_requests == []
+
+
+def test_stop_can_be_undone(moving, session, files):
+    apply(session, files["g"])
+    assert session.stop_animation("all").ok and session.undo_depth == 2
+    assert undo(session, 1).summary("Restored") == "Restored g.gif to DP-1 (Cover)"
+    assert session.stop_animation("DP-1").ok
+    assert session.stop_animation("DP-1").ok and session.undo_depth == 2, "nothing was playing"
+
+
+def test_external_still_below_an_animation_is_preserved(fake, moving, session, files):
+    apply(session, files["g"])
+    fake.set(active={"DP-1": files["c"]})
+    assert undo(session, 0).after == {"DP-1": files["c"]}
+    assert fake.wallpaper_requests == []
+
+
+def test_external_still_between_two_undos_is_preserved(fake, moving, session, files):
+    apply(session, files["g"])
+    apply(session, files["b"])
+    undo(session, 1)
+    fake.set(active={"DP-1": files["c"]})
+    assert undo(session, 0).after == {"DP-1": files["c"]}
+
+
+def test_a_changed_monitor_is_left_alone(fake, moving, session, files):
+    apply(session, files["g"])
+    apply(session, files["b"])
+    fake.set(active={"DP-1": files["c"]})
+    outcome = session.undo()
+    assert "changed since" in outcome.error_text() and session.undo_depth == 1
+    assert fake.active == {"DP-1": files["c"]} and moving.running == {}
+
+    outcome = session.undo()
+    assert "already ended" in outcome.error_text() and session.undo_depth == 0
+
+
+def test_another_animation_is_not_replaced_by_undo(fake, moving, session, files):
+    apply(session, files["b"])
+    moving.play("DP-1", files["g"])
+    assert "changed since" in session.undo().error_text()
+    assert moving.names == {"DP-1": "g.gif"} and fake.active == {"DP-1": files["b"]}
+
+
+def test_transient_problems_keep_the_entry(fake, moving, session, files):
+    apply(session, files["g"])
+    apply(session, files["b"])
+    moving.invalid = {files["g"]: MediaUnavailableError("took too long")}
+    assert "took too long" in session.undo().error_text() and session.undo_depth == 2
+    moving.invalid = {}
+    capability, moving.capability = moving.capability, MotionCapability(error="no renderer")
+    assert "no renderer" in session.undo().error_text() and session.undo_depth == 2
+    moving.capability = capability
+    for setting, value in (("status_error", "no answer"), ("unsettled", {"DP-1": "no answer"})):
+        before = getattr(moving, setting)
+        setattr(moving, setting, value)
+        assert "no answer" in session.undo().error_text() and session.undo_depth == 2
+        setattr(moving, setting, before)
+    assert fake.active == {"DP-1": files["b"]}
+    undo(session, 1)
+
+
+def test_missing_renderer_does_not_prevent_going_back_to_a_still(moving, session, files):
+    apply(session, files["g"])
+    moving.capability = MotionCapability(error="no renderer")
+    assert undo(session, 0).after == {"DP-1": files["a"]}
+
+
+def test_deleted_animation_is_dropped_and_the_older_still_stays_reachable(
+    fake, moving, session, files
+):
+    apply(session, files["g"])
+    apply(session, files["b"])
+    os.unlink(files["g"])
+    outcome = session.undo()
+    assert outcome.results[0].status == "skipped" and session.undo_depth == 1
+    assert fake.active == {"DP-1": files["b"]}
+    assert undo(session, 0).after == {"DP-1": files["a"]}
+
+
+def test_failed_start_keeps_both_layers_for_a_retry(fake, moving, session, files):
+    apply(session, files["g"])
+    apply(session, files["b"])
+    moving.fail_start = {"DP-1": "crashed"}
+    outcome = session.undo()
+    assert not outcome.ok and outcome.after == {"DP-1": files["b"]} == fake.active
+    moving.fail_start = {}
+    undo(session, 1)
+    assert moving.names == {"DP-1": "g.gif"} and fake.active == {"DP-1": files["a"]}
+
+
+def test_retry_restores_only_the_layer_that_is_missing(fake, moving, session, files):
+    apply(session, files["g"])
+    apply(session, files["b"])
+    fake.behave(wallpaper={"mode": "error"})
+    outcome = session.undo()
+    assert outcome.results[0].status == "unconfirmed" and session.undo_depth == 2
+    assert outcome.after == {"DP-1": files["g"]} and fake.active == {"DP-1": files["b"]}
+    fake.behave()
+    starts = len(moving.calls)
+    undo(session, 1)
+    assert fake.active == {"DP-1": files["a"]} and len(moving.calls) == starts
+
+
+def test_retry_after_the_animation_did_not_end(fake, moving, session, files):
+    apply(session, files["g"])
+    moving.fail_stop = {"DP-1": "stuck"}
+    assert "stuck" in session.undo().error_text() and session.undo_depth == 1
+    moving.fail_stop = {}
+    undo(session, 0)
+
+
+def test_only_the_failed_monitor_is_retried(fake, moving, session, files):
+    fake.set(monitors=[monitor("DP-1"), monitor("DP-2")], active=dict.fromkeys(["DP-1", "DP-2"], files["a"]))
+    apply(session, files["g"], target="all")
+    apply(session, files["v"], target="all")
+    moving.fail_start = {"DP-2": "crashed"}
+    assert not session.undo().ok and session.undo_depth == 2
+    assert moving.names == {"DP-1": "g.gif", "DP-2": "v.mp4"}
+    moving.fail_start = {}
+    assert [r.monitor for r in undo(session, 1).results] == ["DP-2"]
+    undo(session, 0)
+    assert moving.running == {}
+
+
+def test_still_that_the_animation_kept_covering_can_be_taken_back(fake, moving, session, files):
+    apply(session, files["g"])
+    moving.fail_stop = {"DP-1": "stuck"}
+    assert not session.apply("DP-1", files["b"], "cover").ok
+    assert session.undo_depth == 2
+    undo(session, 1)
+    assert fake.active == {"DP-1": files["a"]} and moving.names == {"DP-1": "g.gif"}
+
+
+def test_first_still_under_an_animation(fake, moving, session, files):
+    fake.set(active={})
+    apply(session, files["g"])
+    apply(session, files["b"])
+    undo(session, 1)
+    assert moving.names == {"DP-1": "g.gif"}
+    assert undo(session, 0).after == {"DP-1": files["b"]}, "hyprpaper cannot clear a wallpaper"

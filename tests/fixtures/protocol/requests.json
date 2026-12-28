@@ -57,6 +57,11 @@
     "fit_mode": "contain"
   },
   {
+    "cmd": "stop_animation",
+    "request_id": "stop-1",
+    "target": "all"
+  },
+  {
     "cmd": "undo",
     "request_id": "undo-1"
   },

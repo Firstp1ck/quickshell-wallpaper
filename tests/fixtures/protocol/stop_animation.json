@@ -1,0 +1,27 @@
+{
+  "event": "apply_result",
+  "request_id": "stop-1",
+  "ok": true,
+  "action": "stop_animation",
+  "summary": "Stopped the animation on DP-1 (now shows forest.jpg)",
+  "per_monitor": [
+    {
+      "ok": true,
+      "monitor": "DP-1",
+      "status": "confirmed",
+      "requested_path": null,
+      "observed_path": "/home/user/Pictures/Wallpapers/forest.jpg",
+      "fit_mode": null,
+      "changed": true,
+      "error": null
+    }
+  ],
+  "active": {
+    "DP-1": "/home/user/Pictures/Wallpapers/forest.jpg",
+    "DP-2": "/home/user/Pictures/Wallpapers/city lights.png"
+  },
+  "animations": {},
+  "undo_depth": 2,
+  "error": null,
+  "chosen_path": null
+}

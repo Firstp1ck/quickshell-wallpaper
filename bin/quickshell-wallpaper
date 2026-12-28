@@ -28,12 +28,15 @@ Usage: quickshell-wallpaper <command>
   start             Start the picker in the background without opening it.
   stop              End the picker and its helper.
   status            Print "running" or "stopped"; exit status 0 or 1.
-  random [monitor]  Apply a random wallpaper, to all monitors by default.
+  random [--media still|gif|video|all] [monitor]
+                    Apply a random wallpaper, to all monitors by default. Without --media only still images.
   apply <monitor|all> <path> [cover|contain|tile]
-                    Apply this wallpaper.
+                    Apply this image, GIF or video. GIFs and videos cannot be tiled.
+  stop-animation [monitor]
+                    End the GIF or video, on all monitors by default. The still image below appears.
 
 toggle and open start the picker when it does not run. Without a monitor the compositor chooses one.
-random and apply also work while it does not run.
+random, apply and stop-animation also work while it does not run.
 EOT
 }
 
@@ -178,8 +181,22 @@ stop() {
 }
 
 command=${1:-}
+media=()
+if [[ $command == random && ${2:-} == --media* ]]; then
+    if [[ $2 == --media && $# -ge 3 ]]; then
+        media=(--media "$3")
+        set -- random "${@:4}"
+    elif [[ $2 == --media=* ]]; then
+        media=(--media "${2#*=}")
+        set -- random "${@:3}"
+    fi
+    case ${media[1]:-} in
+        still | gif | video | all) ;;
+        *) misuse "--media takes still, gif, video or all" ;;
+    esac
+fi
 case $command in
-    toggle | open | random) (($# <= 2)) || misuse "$command takes at most one monitor" ;;
+    toggle | open | random | stop-animation) (($# <= 2)) || misuse "$command takes at most one monitor" ;;
     apply) (($# == 3 || $# == 4)) || misuse "apply takes a monitor, a path and at most a fit mode" ;;
     close | refresh | start | stop | status) (($# == 1)) || misuse "$command takes no arguments" ;;
     help | -h | --help)
@@ -224,12 +241,12 @@ case $command in
             exit 1
         fi
         ;;
-    random | apply)
+    random | apply | stop-animation)
         arguments=("${@:2}")
         # The backend runs in the checkout, where a relative path would mean another file.
         if [[ $command == apply && -n $3 && $3 != /* ]]; then arguments[1]=$PWD/$3; fi
         status=0
-        (cd -- "$root" && exec python3 -B -m backend.cli "$command" -- "${arguments[@]}") || status=$?
+        (cd -- "$root" && exec python3 -B -m backend.cli "$command" "${media[@]}" -- "${arguments[@]}") || status=$?
         ((status == 0)) || exit "$status"
         # In the background and without the output of the caller, who must not wait for a picker that hangs.
         (call refresh) </dev/null >/dev/null 2>&1 &

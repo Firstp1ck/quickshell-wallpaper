@@ -69,6 +69,9 @@ EVENTS = {
         "id": ID,
         "monitors": [MONITOR],
         "active": (dict, NoneType),
+        "animations": (dict, NoneType),
+        "motion": {"available": bool, "error": str, "video_error": str},
+        "motion_timeout_ms": int,
         "prefs": PREFS,
         "folder": str,
         "undo_depth": int,
@@ -92,10 +95,11 @@ EVENTS = {
     "apply_result": {
         "request_id": (str, int),
         "ok": bool,
-        "action": {"apply", "random", "shuffle", "undo"},
+        "action": {"apply", "random", "shuffle", "stop_animation", "undo"},
         "summary": str,
         "per_monitor": [RESULT],
         "active": (dict, NoneType),
+        "animations": (dict, NoneType),
         "undo_depth": int,
         "error": TEXT,
         "chosen_path": TEXT,
@@ -146,6 +150,17 @@ def check_metadata(fields):
         assert fields["media_error"]
 
 
+def check_shown(event):
+    active, animations = event["active"], event["animations"]
+    for paths in (active, animations):
+        assert all(type(path) is str for path in (paths or {}).values())
+    if animations is None:
+        assert active is None, "without the animations nobody knows what is visible"
+    if motion := event.get("motion"):
+        assert motion["available"] == (not motion["error"])
+        assert event["motion_timeout_ms"] > 0
+
+
 def check_event(event):
     name = event.get("event")
     assert name in EVENTS, f"unknown event {name!r}"
@@ -162,5 +177,7 @@ def check_event(event):
         assert event["ok"] == (event["error"] is None)
         for result in event["per_monitor"]:
             assert result["ok"] == (result["status"] == "confirmed")
+    if name in ("state", "apply_result"):
+        check_shown(event)
     if name == "thumb_ready":
         assert bool(event["thumb_url"]) == (event["error"] is None)
