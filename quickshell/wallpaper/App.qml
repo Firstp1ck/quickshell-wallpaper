@@ -477,13 +477,16 @@ FocusScope {
         const known = itemsByPath[message.path]
         if (!known) return
         const stayAtTop = grid.atTop && !chosenPath
+        const shownBefore = grid.shownHeight(currentIndex)
         const fields = Grid.keyed(Grid.MEDIA_FIELDS.filter(key => message[key] !== undefined).map(key => [key, message[key]]))
         const item = replaceItem(known, message.corrupt ? Object.assign(fields, {thumbUrl: "", thumbError: ""}) : fields)
         // It can only now match the orientation.
         if (!updateRow(item)) insertRows(Grid.filterItems([item], filter(), favorites))
         // This comes at any time, so unlike a scan it must not put another wallpaper under the user's Enter key.
-        reselect(rowOf(chosenPath) >= 0 ? chosenPath : current?.path)
+        reselect(current?.path)
         if (stayAtTop) grid.showTop()
+        // Follows the selection only if it left the view by this, not if the user had scrolled away from it.
+        if (grid.shownHeight(currentIndex) < shownBefore) grid.show(currentIndex)
         prioritizeSoon()
     }
 
@@ -618,7 +621,10 @@ FocusScope {
     function noCandidates() {
         const text = "No " + ({still: "stills", gif: "GIFs", video: "videos"}[randomMedia] ?? "wallpapers") + " to choose from"
         const matching = rows.filter(item => Grid.isMotion(item) && Grid.isOfMedia(item, randomMedia))
-        if (matching.length) return text + ": " + Grid.motionProblem(matching[0], motion, fitMode)
+        // The reason that can be dealt with, rather than a file that is unusable anyway.
+        const closest = matching.find(item => !Grid.fileProblem(item))
+            ?? matching.find(item => item.metadata_state === "unavailable") ?? matching[0]
+        if (closest) return text + ": " + Grid.motionProblem(closest, motion, fitMode)
         return randomMedia === "still" && rows.some(Grid.isMotion) ? text + ". The list beside Random adds GIFs and videos" : text
     }
 
@@ -1194,7 +1200,7 @@ FocusScope {
                 monitor: app.reference
                 monitors: app.badges[app.current?.path ?? ""] ?? ""
                 problem: Grid.motionProblem(app.current, app.motion, app.fitMode)
-                canStop: Grid.hasAnimation(app.animations, app.target, app.motion)
+                canStop: Grid.hasAnimation(app.animations, app.target)
                 applying: app.applying
                 canUndo: app.undoDepth > 0
                 onApplyRequested: app.applyRow(app.currentIndex)

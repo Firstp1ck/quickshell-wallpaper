@@ -141,9 +141,9 @@ TestCase {
     function test_media_filter() {
         const all = mediaItems()
         compare(names(Grid.filterItems(all, {media: "still"})), ["forest.jpg"])
-        compare(names(Grid.filterItems(all, {media: "gif"})), ["damaged.gif", "rain.gif"])
+        compare(names(Grid.filterItems(all, {media: "gif"})), ["damaged.gif", "poster.gif", "rain.gif"])
         compare(Grid.filterItems(all, {media: "video"}).length, 5)
-        compare(Grid.filterItems(all, {media: "all"}).length, 8)
+        compare(Grid.filterItems(all, {media: "all"}).length, 9)
         const older = items.map(each => { const item = Object.assign({}, each); delete item.media_kind; return item })
         compare(Grid.filterItems(older, {media: "still"}).length, 6, "without a kind it is a still")
     }
@@ -153,7 +153,7 @@ TestCase {
     }
     function test_items_without_a_size_come_last(data) {
         const sorted = names(Grid.sortItems(mediaItems(), data.sort, data.dir, 1.7778))
-        compare(sorted.slice(3), ["cover art only.mp4", "damaged.gif", "drive.mkv", "huge.mov", "phone.mp4"])
+        compare(sorted.slice(4), ["cover art only.mp4", "damaged.gif", "drive.mkv", "huge.mov", "phone.mp4"])
     }
     function test_motion_problem_data() {
         const old = {available: false, error: "Needs a player", video_error: ""}
@@ -182,14 +182,15 @@ TestCase {
     }
     function test_has_animation() {
         const running = {"DP-1": "/a.gif"}
-        compare(Grid.hasAnimation(running, "all", player), true)
-        compare(Grid.hasAnimation(running, "DP-1", player), true)
-        compare(Grid.hasAnimation(running, "DP-2", player), false)
-        compare(Grid.hasAnimation({}, "all", player), false)
-        for (const unknown of [null, {"DP-1": null}]) {
-            compare(Grid.hasAnimation(unknown, "DP-1", player), true)
-            compare(Grid.hasAnimation(unknown, "DP-1", {available: false}), false)
+        compare(Grid.hasAnimation(running, "all"), true)
+        compare(Grid.hasAnimation(running, "DP-1"), true)
+        compare(Grid.hasAnimation(running, "DP-2"), false)
+        compare(Grid.hasAnimation({}, "all"), false)
+        for (const target of ["all", "DP-1"]) {
+            compare(Grid.hasAnimation(null, target), true)
+            compare(Grid.hasAnimation({"DP-1": null}, target), true)
         }
+        compare(Grid.hasAnimation({"DP-1": null}, "DP-2"), false)
     }
     function test_media_wording() {
         compare([0, 400, 12480, 59600, 61000, 3661000].map(Grid.formatDuration), ["", "0:01", "0:12", "1:00", "1:01", "1:01:01"])

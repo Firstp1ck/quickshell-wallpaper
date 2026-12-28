@@ -63,11 +63,10 @@ Item {
         test.waitForRendering(app)
         sent = []
     }
-    readonly property var player: ({available: true, error: "", video_error: ""})
     // The picker with stills, GIFs and videos, of which some are still being checked. `state` changes the state event.
-    function openMedia(state) {
+    function openMedia(change, state = "state_initial") {
         app.show()
-        app.receive(Object.assign(fixture("state_initial"), {motion: player, animations: {}, motion_timeout_ms: 25000}, state))
+        app.receive(Object.assign(fixture(state), change))
         for (const event of fixture("scan_media")) app.receive(Object.assign(event, {generation: app.generation}))
         test.waitForRendering(app)
         sent = []

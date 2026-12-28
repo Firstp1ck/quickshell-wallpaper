@@ -154,11 +154,12 @@ function motionProblem(item, motion, fitMode) {
         || (item.metadata_state === "ready" ? "" : "The video is still being checked")
 }
 
-// Whether an animation can be stopped on the target. animations: monitor -> path, null where it is not known.
-function hasAnimation(animations, target, motion) {
-    if (!animations) return motion?.available === true
-    const known = target === "all" ? Object.keys(animations) : [target]
-    return known.some(name => animations[name] === null ? motion?.available === true : Boolean(animations[name]))
+// Whether an animation may play on the target. animations: monitor -> path, null where it is not known. One can still
+// play after the player was uninstalled, so this does not depend on whether another could be started.
+function hasAnimation(animations, target) {
+    if (animations === null) return true
+    const names = target === "all" ? Object.keys(animations) : [target]
+    return names.some(name => animations[name] === null || Boolean(animations[name]))
 }
 
 // The folder of an item below the scanned one, "" at its top.

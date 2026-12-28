@@ -41,6 +41,13 @@ Item {
         view.forceLayout()
         return view.itemAtIndex(index)
     }
+    // How much of the tile is in view, in px of its height.
+    function shownHeight(index) {
+        if (index < 0) return 0
+        view.forceLayout()
+        const top = Math.floor(index / columns) * view.cellHeight - (view.contentY - view.originY)
+        return Math.max(0, Math.min(top + tileHeight, view.height) - Math.max(top, 0))
+    }
     // The first and last row index in view, for the order in which thumbnails are made.
     function visibleRange() {
         const top = Math.max(0, view.contentY - view.originY)
