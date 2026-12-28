@@ -1,6 +1,6 @@
 # Animated wallpapers in Quickshell Wallpaper
 
-**Status** · Council approved the design. The exact-match build and isolated trials come first.
+**Status** · Council approved the design. Renderer trials completed for adapter development. Integrated checks remain pending.
 
 ## Goal
 
@@ -85,11 +85,11 @@ All items target `feat/gslapper-wallpapers`. Record each result and any remainin
 | Item | Owner | Evidence required | State |
 | --- | --- | --- | --- |
 | 1. Confirm scope and review design | Council | Round 2 unanimous at 632ac70 | Approved |
-| 2. Build and verify renderer, outputs, paths, audio, fits and ownership (§0) | Renderer worker and orchestrator | Isolated fixture results, layers, pixels, failure and cleanup logs | Pending |
-| 3. Check resource use (§0) | Orchestrator | Short two-output stress results and cleanup counts | Pending |
+| 2. Build and verify renderer, outputs, paths, audio, fits and ownership (§0) | Renderer worker and orchestrator | See renderer results below. Repeat with integrated app | Trial complete |
+| 3. Check resource use (§0) | Orchestrator | Ten cycles with 43826ab. Repeat at integration | Trial complete |
 | 4. Share state and supervise gSlapper (§1–2) | Backend worker | Still regressions, concurrency, bounded lifecycle, disconnect and crash tests | Pending |
 | 5. Apply, Stop, Random, Shuffle and Undo (§2–3) | Backend worker | Picker and CLI transition matrix including partial failure | Pending |
-| 6. Discover media and cache posters (§3) | Media worker | Decoder fixtures, cancellation, cache and first-chunk timings | Pending |
+| 6. Discover media and cache posters (§3) | Media worker | abd8803, 119 focused tests reported, ~1 ms first chunk | In review |
 | 7. Update picker and protocol (§3) | UI worker | Shared fixtures, QML tests, screenshots and GUI failure cases | Pending |
 | 8. Verify distribution and documentation (§4) | Packaging worker and orchestrator | AppImage with and without tools, session lifetime, setup and rollback | Pending |
 | 9. Review and verify integration (§4) | Orchestrator | Wave reviews, final suites, lint, visual matrix and cleanup | Pending |
@@ -110,6 +110,14 @@ Astra (9/10), Opus (8.5/10) and Neon (9/10) agreed to proceed. Check both layer 
 Stock 1.6.0 reproduced the docking bug in a disposable session. After starting on eDP-1 and adding DP-1, the same player PID appeared on both outputs and both captures showed the test video. Repeat this control with the exact-match build.
 
 A local build of 1.6.0 with libsystemd and gst-libav 1.28.10 ran inside Hyprland 0.57.2 nested under virtual KWin. With hyprpaper 0.8.5 at level 0, two gSlapper children at level 1 displayed a generated GIF and MP4 on separate outputs. Three captures per output showed advancing test patterns. Both children sent READY=1 to separate private notification sockets. IPC returned the exact escaped URIs for spaces, # and %. At 400 ms after SIGTERM the last frame could still be visible. In a repeat run both children exited in about 600 ms, both layers disappeared and captures showed the green still again. This covers only part of §0.
+
+## Implementation contract at c4a093b
+
+- The optional renderer in packaging/gslapper reports qsw-exact-v1. Require --qsw-exact --systemd --no-save-state -r 30 -l bottom and -o "no-audio loop fill" for Cover or "no-audio loop panscan=1.0" for Contain. Check READY, query and layer ownership separately. Background lost visibility on reapply. Bottom survived it and revealed the still on Stop and crash.
+- After review, 43826ab suppresses rendering after loss, prevents state writes and watch-list reads, fixes both output-list argument orders and corrects readiness docs. Tests cover same-batch events. The missing-connector trial preserved a sentinel file. Both -d orders listed outputs. Cover and Contain captures passed on a rotated output and 1.25 scale.
+- Ten replacement cycles on two outputs passed, including eDP-1 followed by DP-1, malformed replacement, independent Stop and unplug/replug. Startup took 0.835–1.281 s, typical paired stop 0.514 s. GIF and MP4 processes used about 119 and 142 MiB RSS respectively without sustained growth. Normal teardown left no layers, players or IPC sockets. A hard kill leaves a socket for the supervisor to remove.
+- GIF, MP4, WebM, MKV and MOV advanced. A one-frame GIF stayed visible. The renderer accepted audio-only MP4 and ignored rotation and non-square pixel metadata. Require media.validate_motion before launch, exclude rotated, mirrored and non-square files and explain why. Validate this with the integrated app. Test actual audio isolation, fullscreen, widgets, Peek and transition visibility there.
+- Media scan is opt-in via include_motion. Video rows arrive pending and receive media_ready independently of scan_done. Poster failure alone does not make media unplayable. See docs/protocol.md and backend/media.py.
 
 ## Problems
 
