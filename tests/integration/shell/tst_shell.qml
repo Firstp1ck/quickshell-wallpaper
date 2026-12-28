@@ -54,7 +54,7 @@ TestCase {
         compare([ipc.state(), Quickshell.panel.screen.name], ["open", "DP-2"])
         verify(!Quickshell.panel.surfaceFormat.opaque)
         compare(app.cardSize, {width: 852, height: 636})
-        compare(helper.written, [{cmd: "open"}, {cmd: "scan", generation: 1}])
+        compare(helper.written, [{cmd: "open"}, {cmd: "scan", generation: 1, include_motion: true}])
         tryVerify(() => app.snapshot().focused === "grid", 2000)
         ipc.toggle("DP-2")
         compare(ipc.state(), "closed")

@@ -31,7 +31,7 @@ TestCase {
 
     function test_show_asks_for_state_and_scan() {
         app.show()
-        compare(stage.sent, [{cmd: "open"}, {cmd: "scan", generation: 1}])
+        compare(stage.sent, [{cmd: "open"}, {cmd: "scan", generation: 1, include_motion: true}])
         compare(focused(), "grid")
         compare(app.view, "")
     }
@@ -73,7 +73,7 @@ TestCase {
         compare(app.badges, {[base + "forest.jpg"]: "DP-1", [base + "city lights.png"]: "DP-2"})
         compare(app.prefs.subfolders, true)
         compare(app.reference.name, "DP-1")
-        compare(app.applyTimeout, 5500 + 3000)
+        compare(app.applyTimeout, 63500 + 3000)
         verify(!find("undo").enabled)
         app.target = "DP-2"
         const state = stage.fixture("state_initial")
@@ -642,6 +642,408 @@ TestCase {
         compare(Object.keys(stage.last("shuffle")).sort(), ["candidates", "cmd", "fit_mode", "request_id"])
     }
 
+    // GIFs and videos
+
+    readonly property var mediaNames: ["cover art only.mp4", "damaged.gif", "drive.mkv", "forest.jpg", "huge.mov", "ocean.mp4",
+                                       "phone.mp4", "poster.gif", "rain.gif"]
+    function details() { return find("inspectorDetails").text }
+
+    function test_the_gallery_shows_all_media_with_badges() {
+        stage.openMedia()
+        compare(stage.names(), mediaNames)
+        const badge = name => findChild(stage.tile(name), "mediaBadge")
+        verify(!badge("forest.jpg").visible)
+        verify(badge("rain.gif").visible)
+        compare(badge("rain.gif").text, "GIF")
+        compare(badge("ocean.mp4").text, "Video")
+        verify(!find("banner").visible)
+    }
+    function test_media_filter_data() {
+        return [{tag: "still", names: ["forest.jpg"]}, {tag: "gif", names: ["damaged.gif", "poster.gif", "rain.gif"]},
+                {tag: "video", names: ["cover art only.mp4", "drive.mkv", "huge.mov", "ocean.mp4", "phone.mp4"]}]
+    }
+    function test_media_filter(data) {
+        stage.openMedia()
+        find("media").chosen(data.tag)
+        compare(stage.names(), data.names)
+        app.clearFilters()
+        compare(stage.names(), mediaNames)
+        compare(find("media").displayText, "All media")
+    }
+    function test_pending_is_not_corrupt() {
+        stage.openMedia()
+        const drive = stage.tile("drive.mkv"), cover = stage.tile("cover art only.mp4")
+        const placeholder = tile => findChild(tile, "placeholder").text
+        verify(!drive.broken && !cover.broken && stage.tile("damaged.gif").broken)
+        compare(drive.sizeText, "checking…")
+        compare(placeholder(drive), "…")
+        compare(placeholder(stage.tile("damaged.gif")), "✕\nUnreadable GIF")
+        stage.choose("drive.mkv")
+        verify(details().startsWith("The video is still being checked"))
+        verify(!find("apply").enabled)
+        for (const event of stage.media()) app.receive(event)
+        verify(!drive.broken)
+        compare(drive.sizeText, "not checked")
+        compare(placeholder(drive), "No preview")
+        verify(details().startsWith("Install ffmpeg to check videos: ffprobe was not found"))
+        verify(cover.broken)
+        compare(placeholder(cover), "✕\nUnreadable video")
+        stage.choose("cover art only.mp4")
+        verify(details().startsWith("The file has no video stream"))
+        compare(stage.tile("phone.mp4").sizeText, "1080×1920")
+    }
+    function test_metadata_updates_the_inspector_and_apply() {
+        stage.openMedia()
+        stage.choose("phone.mp4")
+        app.receive(Object.assign(stage.media()[0], {rotation: 0}))
+        compare(details(), "1080×1920 (9:16 · Taller than DP-1) · 0:08 · 5.0 MB")
+        verify(find("apply").enabled)
+        keyClick(Qt.Key_Return)
+        compare(stage.last("apply").path, base + "phone.mp4")
+    }
+    function test_metadata_moves_rows_and_keeps_the_selection() {
+        stage.openMedia()
+        app.sortBy("resolution")
+        compare(stage.names(), ["poster.gif", "ocean.mp4", "forest.jpg", "rain.gif", "cover art only.mp4", "damaged.gif", "drive.mkv", "huge.mov", "phone.mp4"])
+        compare(app.chosenPath, "")
+        compare(current(), "poster.gif")
+        const phone = stage.tile("phone.mp4")
+        for (const event of stage.media())
+            app.receive(Object.assign(event, event.path.endsWith("huge.mov") ? {width: 16000} : {}))
+        const sorted = ["huge.mov", "poster.gif", "ocean.mp4", "forest.jpg", "phone.mp4", "rain.gif", "cover art only.mp4", "damaged.gif", "drive.mkv"]
+        compare(stage.names(), sorted)
+        for (let index = 0; index < sorted.length; index++) compare(app.visibleModel.get(index).displayName, sorted[index])
+        compare(stage.tile("phone.mp4"), phone) // the same delegate
+        compare(current(), "poster.gif", "not the new first one")
+        compare(app.currentIndex, 1)
+        app.setPrefs({sort_dir: "asc"})
+        compare(stage.names().slice(6), sorted.slice(6), "unknown sizes stay last")
+    }
+    function test_metadata_keeps_the_chosen_wallpaper() {
+        stage.openMedia()
+        app.sortBy("resolution")
+        stage.choose("huge.mov")
+        for (const event of stage.media()) app.receive(event)
+        compare(current(), "huge.mov")
+        compare(app.currentIndex, 1)
+        verify(details().startsWith("Video is too large"))
+    }
+    function test_metadata_brings_a_row_into_the_orientation_filter() {
+        stage.openMedia()
+        app.orientation = "portrait"
+        compare(stage.names(), [])
+        for (const event of stage.media()) app.receive(event)
+        compare(stage.names(), ["phone.mp4"])
+        compare(app.visibleModel.count, 1)
+        compare(current(), "phone.mp4")
+    }
+    function test_metadata_keeps_the_selection_in_view_data() {
+        return [{tag: "in view", away: false}, {tag: "scrolled away", away: true}]
+    }
+    function test_metadata_keeps_the_selection_in_view(data) {
+        stage.width = 800
+        stage.height = 450
+        stage.openMedia()
+        app.sortBy("resolution")
+        stage.choose("huge.mov")
+        const grid = find("grid"), view = find("gridView")
+        wait(50)
+        compare(app.currentIndex, 7)
+        if (data.away) grid.showTop()
+        else grid.show(7)
+        const position = view.contentY
+        compare(position > 0, !data.away)
+        for (const name of ["huge.mov", "phone.mp4"]) { // to the first row, then one that leaves it there
+            app.receive(stage.media().find(each => each.path === base + name))
+            compare(current(), "huge.mov")
+            compare(app.currentIndex, 1)
+        }
+        wait(50)
+        verify(grid.atTop)
+        // The other way: the selection leaves for a later row while the user looks at another one.
+        app.setPrefs({sort_dir: "asc"})
+        wait(50)
+        stage.choose("drive.mkv")
+        grid.show(app.currentIndex)
+        if (data.away) grid.showTop()
+        const before = view.contentY
+        app.receive(Object.assign(stage.media()[3], {width: 100, height: 100, aspect: 1, metadata_state: "ready"}))
+        compare(app.currentIndex, 0)
+        wait(50)
+        compare(grid.shownHeight(0), grid.tileHeight)
+        if (!data.away) verify(view.contentY < before)
+    }
+    function test_metadata_does_not_scroll_back_to_the_selection() {
+        stage.width = 800
+        stage.height = 450
+        stage.openMedia()
+        app.sortBy("resolution")
+        wait(50)
+        stage.choose("phone.mp4")
+        find("grid").showTop()
+        const position = find("gridView").contentY
+        app.receive(Object.assign(stage.media()[0], {width: 100, height: 100, aspect: 1}))
+        compare(app.currentIndex, 4) // another row that is not in view
+        wait(50)
+        compare(find("gridView").contentY, position)
+    }
+    function test_metadata_of_a_hidden_choice_does_not_take_the_selection() {
+        stage.openMedia()
+        stage.choose("huge.mov")
+        app.orientation = "landscape"
+        const highlighted = current()
+        verify(highlighted !== "huge.mov")
+        app.receive(stage.media()[1])
+        verify(stage.names().includes("huge.mov"))
+        compare(current(), highlighted)
+        compare(find("inspectorName").text, highlighted)
+        app.receive(stage.media()[0])
+        compare(current(), highlighted)
+    }
+    function test_old_metadata_is_dropped() {
+        stage.openMedia()
+        const late = stage.media()
+        app.refresh()
+        for (const event of late) app.receive(event)
+        compare(app.itemsByPath[base + "phone.mp4"].metadata_state, "pending")
+        app.receive(Object.assign({}, late[0], {generation: app.generation, path: "/elsewhere.mp4"}))
+        compare(app.itemCount, 9)
+        app.hide()
+        app.receive(Object.assign({}, late[0], {generation: app.generation}))
+        compare(app.itemCount, 0)
+    }
+    function test_a_missing_preview_blocks_nothing() {
+        stage.openMedia()
+        stage.choose("ocean.mp4")
+        app.receive({event: "thumb_ready", generation: app.generation, path: base + "ocean.mp4", thumb_url: "",
+                     error: "Install ffmpeg to show video previews: ffmpeg was not found"})
+        const ocean = stage.tile("ocean.mp4")
+        verify(!ocean.broken)
+        compare(findChild(ocean, "placeholder").text, "No preview")
+        verify(details().includes("no preview: Install ffmpeg to show video previews"))
+        app.randomMedia = "video"
+        compare(app.candidates(), [base + "ocean.mp4"])
+        verify(find("apply").enabled)
+        keyClick(Qt.Key_Return)
+        compare(stage.last("apply").path, base + "ocean.mp4")
+    }
+    function test_a_preview_can_come_before_the_metadata() {
+        stage.openMedia()
+        const url = Qt.resolvedUrl("red.png").toString()
+        app.receive({event: "thumb_ready", generation: app.generation, path: base + "phone.mp4", thumb_url: url, error: null})
+        app.receive(stage.media()[0])
+        tryCompare(stage.tile("phone.mp4"), "imageStatus", Image.Ready)
+        compare(stage.tile("phone.mp4").thumbUrl, url)
+    }
+    function test_tile_is_only_for_stills() {
+        stage.openMedia()
+        app.setPrefs({fit_mode: "tile"})
+        stage.sent = []
+        stage.choose("ocean.mp4")
+        verify(!find("apply").enabled)
+        verify(details().startsWith("Tile works only with stills, choose Cover or Contain"))
+        keyClick(Qt.Key_Return)
+        mouseDoubleClickSequence(stage.tile("ocean.mp4"), 40, 60)
+        compare(stage.count("apply"), 0)
+        compare(app.status, "Cannot apply ocean.mp4: Tile works only with stills, choose Cover or Contain")
+        verify(!find("banner").visible)
+        compare(app.fitMode, "tile")
+        compare(stage.count("set_prefs"), 0)
+        app.randomMedia = "all"
+        compare(app.candidates(), [base + "forest.jpg"])
+        stage.choose("forest.jpg")
+        keyClick(Qt.Key_Return)
+        compare(stage.last("apply").fit_mode, "tile")
+    }
+    function test_without_a_player_stills_work_as_before() {
+        const motion = stage.fixture("state_hyprpaper_down").motion, reason = motion.error
+        verify(!motion.available && reason)
+        stage.openMedia({motion: motion})
+        compare(app.error, "")
+        verify(!find("banner").visible)
+        verify(!find("stopAnimation").visible)
+        verify(app.status.startsWith("9 wallpapers"))
+        stage.choose("rain.gif")
+        verify(details().startsWith(reason))
+        verify(!find("apply").enabled)
+        stage.choose("forest.jpg")
+        verify(!details().includes(reason))
+        verify(find("apply").enabled)
+        keyClick(Qt.Key_R)
+        compare(stage.last("random").candidates, [base + "forest.jpg"])
+    }
+    function test_an_unreadable_video_can_be_retried() {
+        stage.openMedia()
+        app.receive(stage.media()[2])
+        stage.choose("cover art only.mp4")
+        keyClick(Qt.Key_Return)
+        compare(stage.count("apply"), 0)
+        compare(find("bannerText").text, "Cannot apply cover art only.mp4: The file has no video stream")
+        waitForRendering(app)
+        mouseClick(find("bannerRetry"))
+        compare(stage.last("apply").path, base + "cover art only.mp4")
+    }
+    function test_random_picks_stills_until_asked_otherwise() {
+        stage.openMedia()
+        for (const event of stage.media()) app.receive(event)
+        keyClick(Qt.Key_R)
+        compare(stage.last("random").candidates, [base + "forest.jpg"])
+        stage.answer("apply_ok")
+        waitForRendering(app)
+        mouseClick(find("shuffle"))
+        compare(stage.last("shuffle").candidates, [base + "forest.jpg"])
+        stage.answer("apply_ok")
+        // Browsing GIFs is not the wish to have one applied at random.
+        app.media = "gif"
+        find("grid").focusGrid()
+        stage.sent = []
+        keyClick(Qt.Key_R)
+        compare(stage.count("random"), 0)
+        verify(app.status.startsWith("No stills to choose from."))
+    }
+    function test_random_media_data() {
+        // phone.mp4 is rotated, huge.mov and poster.gif are too large, drive.mkv not checked, and the others are unreadable.
+        return [{tag: "gif", names: ["rain.gif"]}, {tag: "video", names: ["ocean.mp4"]},
+                {tag: "all", names: ["forest.jpg", "ocean.mp4", "rain.gif"]}]
+    }
+    function test_random_media(data) {
+        stage.openMedia()
+        const paths = data.names.map(name => base + name)
+        find("randomMedia").chosen(data.tag)
+        compare(app.candidates(), paths, "while videos are pending")
+        for (const event of stage.media()) app.receive(event)
+        for (const cmd of ["random", "shuffle"]) {
+            app.randomize(cmd)
+            compare(stage.last(cmd).candidates, paths)
+            stage.answer("apply_ok")
+        }
+        compare(stage.names(), mediaNames, "the gallery stays")
+    }
+    function test_random_says_why_nothing_fits() {
+        stage.openMedia({motion: {available: false, error: "No player", video_error: ""}})
+        app.media = app.randomMedia = "gif"
+        find("search").text = "rain"
+        app.randomize("random")
+        compare(stage.count("random"), 0)
+        compare(app.status, "No GIFs to choose from: No player")
+    }
+    function test_random_names_the_blocker_that_matters_data() {
+        const none = {available: false, error: "No player", video_error: ""}
+        const unchecked = {available: true, error: "", video_error: "Install ffprobe"}
+        const ffprobe = "Install ffmpeg to check videos: ffprobe was not found"
+        // The first GIF and the first video are unreadable.
+        return [{tag: "no player", media: "gif", motion: none, reason: "No GIFs to choose from: No player"},
+                {tag: "tile", media: "gif", fit: "tile", reason: "No GIFs to choose from: Tile works only with stills, choose Cover or Contain"},
+                {tag: "no ffprobe", media: "video", motion: unchecked, reason: "No videos to choose from: Install ffprobe"},
+                {tag: "pending", media: "video", hide: "ocean", reason: "No videos to choose from: The video is still being checked"},
+                {tag: "not checked", media: "video", hide: "ocean", done: true, reason: "No videos to choose from: " + ffprobe},
+                {tag: "only unreadable", media: "gif", hide: "rain", reason: "No GIFs to choose from: Cannot read the GIF: GIF header is damaged"}]
+    }
+    function test_random_names_the_blocker_that_matters(data) {
+        stage.openMedia(data.motion ? {motion: data.motion} : {})
+        if (data.fit) app.setPrefs({fit_mode: data.fit})
+        if (data.hide) app.dropItems(item => item.display_name.startsWith(data.hide))
+        app.receive(stage.media()[2])
+        if (data.done) for (const event of stage.media()) app.receive(event)
+        app.randomMedia = data.media
+        app.randomize("random")
+        compare(stage.count("random"), 0)
+        compare(app.status, data.reason)
+    }
+    function test_stop_stays_while_an_animation_is_unknown_data() {
+        const none = {available: false, error: "No player", video_error: ""}
+        return [{tag: "everywhere", state: "state_animations_unknown"}, {tag: "on one monitor", state: "state_animation_unsettled"},
+                {tag: "everywhere without a player", state: "state_animations_unknown", motion: none},
+                {tag: "on one monitor without a player", state: "state_animation_unsettled", motion: none}]
+    }
+    function test_stop_stays_while_an_animation_is_unknown(data) {
+        stage.openMedia(data.motion ? {motion: data.motion} : {}, data.state)
+        const stop = find("stopAnimation")
+        compare(find("bannerText").text, stage.fixture(data.state).error)
+        verify(stop.visible)
+        app.target = "DP-2"
+        compare(stop.visible, data.state === "state_animations_unknown")
+        app.target = "DP-1"
+        waitForRendering(app)
+        mouseClick(stop)
+        compare(stage.last("stop_animation").target, "DP-1")
+        stage.answer("stop_animation")
+        verify(!stop.visible)
+        verify(!find("banner").visible)
+    }
+    function test_an_older_helper_plays_nothing() {
+        const state = stage.fixture("state_animated")
+        for (const key of ["motion", "animations", "motion_timeout_ms"]) delete state[key]
+        stage.openMedia()
+        app.receive(state)
+        compare(app.animations, {})
+        compare(app.applyTimeout, 5500 + 3000)
+        verify(!find("stopAnimation").visible)
+        stage.choose("ocean.mp4")
+        verify(details().startsWith("Playing GIFs and videos is not available"))
+    }
+    function test_stop_animation() {
+        stage.openMedia({}, "state_animated")
+        const stop = find("stopAnimation")
+        verify(stop.visible)
+        compare(stage.tile("ocean.mp4").monitors, "DP-1")
+        app.target = "DP-2"
+        verify(!stop.visible)
+        app.target = "all"
+        waitForRendering(app)
+        mouseClick(stop)
+        const wanted = stage.fixture("requests").find(each => each.cmd === "stop_animation")
+        compare(stage.last("stop_animation"), Object.assign(wanted, {request_id: app.activeApplyRequestId}))
+        compare(app.status, "Stopping the animation…")
+        const result = stage.fixture("stop_animation")
+        stage.answer("stop_animation")
+        compare(app.status, result.summary)
+        compare(app.tone, "success")
+        verify(!stop.visible)
+        compare(active(), result.active)
+        compare(stage.tile("ocean.mp4").monitors, "")
+        compare(app.undoDepth, 2)
+        tryVerify(() => focused() === "grid")
+    }
+    function test_results_update_the_animations() {
+        stage.openMedia()
+        verify(!find("stopAnimation").visible)
+        const partial = stage.fixture("shuffle_motion_partial")
+        app.randomMedia = "all"
+        app.randomize("shuffle")
+        stage.answer("shuffle_motion_partial")
+        compare(app.error, partial.summary)
+        compare(app.animations, partial.animations)
+        compare(stage.tile("rain.gif").monitors, "DP-1")
+        verify(find("stopAnimation").visible)
+        const older = stage.fixture("apply_ok")
+        delete older.animations
+        app.receive(older)
+        compare(app.animations, partial.animations, "it says nothing about them")
+        app.receive(stage.fixture("apply_ok"))
+        compare(app.animations, {})
+        verify(!find("stopAnimation").visible)
+        app.receive(Object.assign(stage.fixture("apply_ok"), {animations: null}))
+        verify(find("stopAnimation").visible, "it may still run")
+    }
+    function test_watchdog_waits_for_the_player() {
+        stage.openMedia({motion_timeout_ms: 25000})
+        compare(app.applyTimeout, 25000 + 3000)
+        app.receive(Object.assign(stage.fixture("state_initial"), {motion_timeout_ms: 1000}))
+        compare(app.applyTimeout, 5500 + 3000, "never less than for stills")
+    }
+    function test_stop_animation_on_a_portrait_screen() {
+        stage.width = 400
+        stage.openMedia({animations: {"DP-1": base + "rain.gif"}})
+        const card = find("card")
+        for (const name of ["media", "randomMedia", "stopAnimation", "undo", "apply"]) {
+            const item = find(name), start = item.mapToItem(card, 0, 0).x
+            verify(item.visible && start >= 0 && start + item.width <= card.width, name)
+        }
+        verify(find("inspectorName").width >= 60)
+        verify(find("grid").height >= find("grid").tileHeight)
+    }
+
     // Escape
 
     function test_escape_goes_step_by_step() {
@@ -863,7 +1265,7 @@ TestCase {
             reached[app.focusItem.objectName] = true
         }
         for (const name of ["folder", "recent", "subfolders", "peek", "refresh", "close", "search", "target-all", "target-DP-2", "fit",
-                            "favorites-true", "orientation-portrait", "sort", "sortDirection", "columns-5", "random", "shuffle",
+                            "favorites-true", "orientation-portrait", "sort", "sortDirection", "columns-5", "random", "randomMedia", "media", "shuffle",
                             "gridView", "undo", "apply"])
             verify(reached[name], name)
     }
@@ -1029,11 +1431,100 @@ TestCase {
         verify(grid.tileWidth >= 180)
         verify(grid.height >= grid.tileHeight, "one whole row: " + grid.height + " of " + grid.tileHeight)
         verify(find("orientationList").visible)
+        for (const name of ["favorites", "randomMedia"])
+            compare(find(name).mapToItem(card, 0, 0).y, find("random").mapToItem(card, 0, 0).y, name)
+        compare(find("media").mapToItem(card, 0, 0).y, find("search").mapToItem(card, 0, 0).y, "one line above them")
         compare(find("shuffle").mapToItem(card, 0, 0).y, find("random").mapToItem(card, 0, 0).y, "one line of filters")
-        for (const name of ["search", "fit", "shuffle", "apply", "close", "strip"]) {
+        for (const name of ["search", "media", "fit", "randomMedia", "shuffle", "apply", "close", "strip"]) {
             const item = find(name), corner = item.mapToItem(card, item.width, item.height)
             verify(corner.x <= card.width && corner.y <= card.height, name)
         }
+    }
+    // The tile of the current wallpaper is in view with its badge and name, and every control is inside the card.
+    function verifyWholeRow() {
+        const grid = find("grid"), card = find("card")
+        const tile = grid.tileAt(app.currentIndex)
+        const top = () => tile.mapToItem(grid, 0, 0).y
+        tryVerify(() => top() >= 0 && top() + tile.height <= grid.height, 1000, "a whole row in " + grid.height)
+        const badge = findChild(tile, "mediaBadge"), name = findChild(tile, "tileName")
+        verify(badge.visible)
+        verify(badge.mapToItem(tile, 0, badge.height).y <= name.mapToItem(tile, 0, 0).y, "the badge is above the name")
+        verify(name.height >= name.implicitHeight && name.mapToItem(tile, 0, name.height).y <= tile.height)
+        for (const each of ["search", "media", "target", "fit", "favorites", "orientationList", "sort", "sortDirection",
+                            "random", "randomMedia", "shuffle", "stopAnimation", "undo", "apply"]) {
+            const item = find(each), corner = () => item.mapToItem(card, item.width, item.height)
+            tryVerify(() => item.visible && corner().x <= card.width && corner().y <= card.height, 1000, each)
+        }
+        for (const each of ["media", "fit", "sort", "orientationList", "randomMedia"])
+            verify(!find(each).contentItem.truncated, each + " is readable")
+    }
+    function test_low_screen_data() {
+        return [{tag: "first open", from: [800, 450]}, {tag: "after a resize", from: [1280, 860]},
+                {tag: "from a narrow one", from: [400, 860]}]
+    }
+    function test_low_screen(data) {
+        stage.width = data.from[0]
+        stage.height = data.from[1]
+        stage.openMedia({animations: {"DP-1": base + "rain.gif"}})
+        for (const name of ["cover art only.mp4", "ocean.mp4", "rain.gif"]) { // of the first, a middle and the last row
+            stage.width = data.from[0]
+            stage.height = data.from[1]
+            waitForRendering(app)
+            stage.choose(name)
+            find("grid").show(app.currentIndex)
+            stage.width = 800
+            stage.height = 450
+            verifyWholeRow()
+            compare(current(), name)
+        }
+        const card = find("card"), y = name => find(name).mapToItem(card, 0, 0).y
+        compare(y("shuffle"), y("favorites"), "one line of filters")
+        compare(y("columnsAbove"), y("fit"))
+        verify(find("columnsAbove").visible && !find("columns").visible)
+        verify(find("grid").tileWidth >= 180)
+        app.applyError = "The wallpaper was not changed"
+        waitForRendering(app)
+        verifyWholeRow()
+    }
+    function test_a_selection_during_a_layout_change_stays_in_view() {
+        stage.width = 800
+        stage.height = 450
+        stage.openMedia()
+        wait(50)
+        const grid = find("grid"), view = find("gridView")
+        grid.lowHeightChanged() // as a layout does, with the first wallpaper selected
+        app.choose(7)
+        grid.show(7)
+        const position = view.contentY
+        verify(position > 0)
+        wait(50)
+        compare(view.contentY, position)
+    }
+    function test_low_screen_with_long_monitor_names() {
+        stage.width = 800
+        stage.height = 450
+        const monitors = stage.fixture("state_initial").monitors
+        monitors[0].name = "eDP-1"
+        monitors[1].name = "HDMI-A-1"
+        stage.openMedia({monitors: monitors, animations: {"eDP-1": base + "rain.gif"}})
+        verifyWholeRow()
+        const card = find("card"), y = name => find(name).mapToItem(card, 0, 0).y
+        compare(y("search"), y("fit"))
+        compare(y("shuffle"), y("favorites"))
+    }
+    function test_columns_work_from_either_line() {
+        stage.openMedia()
+        verify(find("columns").visible && !find("columnsAbove").visible)
+        stage.width = 800
+        stage.height = 450
+        waitForRendering(app)
+        mouseClick(find("columnsAbove-3"))
+        compare(stage.last("set_prefs").patch, {columns: 3})
+        verify(find("columnsAbove-3").selected)
+        stage.width = 1280
+        tryVerify(() => find("columns").visible)
+        verify(find("columns-3").selected)
+        tryVerify(() => focused() === "grid", 1000, "not a hidden button")
     }
     function test_recent_folders_on_a_portrait_screen() {
         stage.width = 400

@@ -43,6 +43,9 @@ FocusScope {
     property int undoDepth: 0
     property var prefs: ({folder: null, recent_folders: [], subfolders: false, sort: "name", sort_dir: "asc",
                           fit_mode: "cover", columns: 4, favorites: []})
+    property var motion: ({available: false, error: "", video_error: ""}) // whether GIFs and videos can be played, or why not
+    property var animations: ({}) // monitor name -> path of the running GIF or video; null if unknown
+    property int motionTimeout: 0 // ms, 0 if the helper has none
     property int prefsRequest: 0 // id of the newest change of a preference
     readonly property string fitMode: prefs.fit_mode
     readonly property var favorites: Grid.keyed(prefs.favorites.map(path => [path, true]))
@@ -69,6 +72,8 @@ FocusScope {
     property string query: ""
     property bool favoritesOnly: false
     property string orientation: "any"
+    property string media: "all"
+    property string randomMedia: "still" // what Random and Shuffle pick from; animations only after the user chose them
     property var rows: [] // the items behind `visibleModel`, in the same order
     property var rowIndex: null // path -> row, made when needed
     readonly property alias visibleModel: listModel
@@ -83,7 +88,8 @@ FocusScope {
     property string activeApplyRequestId: ""
     property int applyRequests: 0
     property var lastApply: null // {cmd, fields} for Retry
-    readonly property int applyTimeout: Math.max(5000, 1500 * monitors.length + 2500) + 3000 // the helper's limit and 3 s
+    // The helper's limit and 3 s. Any change can start or stop an animation, for example Undo.
+    readonly property int applyTimeout: Math.max(5000, 1500 * monitors.length + 2500, motionTimeout) + 3000
 
     property bool peeking: false
     property Item priorFocusItem: null // before Peek
@@ -99,7 +105,7 @@ FocusScope {
     readonly property string view: folderError && !items.length ? "folderError"
         : itemCount === 0 ? (scanning ? (slow ? "scanning" : "") : scanned ? "empty" : "")
         : listModel.count === 0 ? "noMatches" : "grid"
-    readonly property string status: applying ? "Applying…"
+    readonly property string status: applying ? (lastApply?.cmd === "stop_animation" ? "Stopping the animation…" : "Applying…")
         : notice ? notice.text
         : warning ? warning
         : scanning && slow ? "Scanning… " + itemCount + " found"
@@ -110,7 +116,7 @@ FocusScope {
 
     readonly property Item focusItem: Window.activeFocusItem
     readonly property bool typing: search.activeFocus || folderBar.typing
-    readonly property var dropdowns: [orientationList, sortList, fitList, targetList, folderBar.recentList]
+    readonly property var dropdowns: [mediaList, orientationList, sortList, randomList, fitList, targetList, folderBar.recentList]
     readonly property int patience: 120 // ms
 
     signal send(var message)
@@ -151,6 +157,8 @@ FocusScope {
         folder = displayDir = folderError = editError = applyError = query = ""
         favoritesOnly = false
         orientation = "any"
+        media = "all"
+        randomMedia = "still"
         notice = null
         unpainted = []
     }
@@ -194,6 +202,7 @@ FocusScope {
         case "scan_chunk": if (isCurrent(message)) ingest(message.items); break
         case "scan_done": if (isCurrent(message)) scanDone(message); break
         case "scan_error": if (isCurrent(message)) scanFailed(message.error, message.folder); break
+        case "media_ready": if (isCurrent(message)) mediaReady(message); break
         case "thumb_ready": if (isCurrent(message)) thumbReady(message); break
         case "apply_result": applyDone(message); break
         case "prefs_updated":
@@ -214,6 +223,9 @@ FocusScope {
         if (JSON.stringify(message.monitors) !== JSON.stringify(monitors)) monitors = message.monitors
         if (target !== "all" && !monitors.some(each => each.name === target)) target = "all"
         activeWallpapers = message.active
+        motion = message.motion ?? {available: false, error: "", video_error: ""}
+        animations = message.animations === undefined ? {} : message.animations
+        motionTimeout = message.motion_timeout_ms ?? 0
         prefs = message.prefs
         undoDepth = message.undo_depth
         warning = message.warning ?? ""
@@ -243,7 +255,7 @@ FocusScope {
         scan = {folder: request.folder ?? "", chosen: request.chosen ?? false, confirmed: false}
         scanning = true
         patienceTimer.restart()
-        const message = {cmd: "scan", generation: generation}
+        const message = {cmd: "scan", generation: generation, include_motion: true}
         if (scan.folder) {
             message.folder = scan.folder
             message.subfolders = prefs.subfolders
@@ -363,11 +375,12 @@ FocusScope {
         showRows(rows.filter(item => !unwanted(item)))
     }
 
-    function filter() { return {query: query, favoritesOnly: favoritesOnly, orientation: orientation} }
+    function filter() { return {query: query, favoritesOnly: favoritesOnly, orientation: orientation, media: media} }
     function comparator() { return Grid.comparator(prefs.sort, prefs.sort_dir, Grid.monitorAspect(reference)) }
 
     function toRow(item) {
         return {path: item.path, displayName: item.display_name, pixelWidth: item.width, pixelHeight: item.height,
+                mediaKind: item.media_kind || "still", metadataState: item.metadata_state || "ready",
                 corrupt: item.corrupt, thumbUrl: item.thumbUrl, thumbRev: item.thumbRev, thumbError: item.thumbError}
     }
 
@@ -427,7 +440,7 @@ FocusScope {
     }
 
     // Everything the rows and their order depend on, in one value so that one change arranges them once.
-    readonly property string arrangement: JSON.stringify([query, orientation, prefs.sort, prefs.sort_dir,
+    readonly property string arrangement: JSON.stringify([query, orientation, media, prefs.sort, prefs.sort_dir,
         favoritesOnly ? prefs.favorites : null, prefs.sort === "aspect" ? Grid.monitorAspect(reference) : 0])
     onArrangementChanged: arrange()
 
@@ -442,8 +455,8 @@ FocusScope {
     }
 
     // The same wallpaper stays current wherever it went. Until the user chose one, it is the first.
-    function reselect() {
-        const index = chosenPath ? rowOf(chosenPath) : 0
+    function reselect(path = chosenPath) {
+        const index = path ? rowOf(path) : 0
         select(rows.length ? Math.max(0, index) : -1)
     }
 
@@ -452,10 +465,41 @@ FocusScope {
         chosenPath = current?.path ?? ""
     }
 
+    // A new object instead of a changed one, so that bindings to `current` notice.
+    function replaceItem(item, fields) {
+        const next = Object.assign({}, item, fields)
+        items[items.indexOf(item)] = next
+        itemsByPath[item.path] = next
+        return next
+    }
+
+    function mediaReady(message) {
+        const known = itemsByPath[message.path]
+        if (!known) return
+        const stayAtTop = grid.atTop && !chosenPath
+        const shownBefore = grid.shownHeight(currentIndex)
+        const fields = Grid.keyed(Grid.MEDIA_FIELDS.filter(key => message[key] !== undefined).map(key => [key, message[key]]))
+        const item = replaceItem(known, message.corrupt ? Object.assign(fields, {thumbUrl: "", thumbError: ""}) : fields)
+        // It can only now match the orientation.
+        if (!updateRow(item)) insertRows(Grid.filterItems([item], filter(), favorites))
+        // This comes at any time, so unlike a scan it must not put another wallpaper under the user's Enter key.
+        reselect(current?.path)
+        if (stayAtTop) grid.showTop()
+        // Follows the selection only if it left the view by this, not if the user had scrolled away from it.
+        if (grid.shownHeight(currentIndex) < shownBefore) grid.show(currentIndex)
+        prioritizeSoon()
+    }
+
     function thumbReady(message) {
-        const item = itemsByPath[message.path]
+        let item = itemsByPath[message.path]
         if (!item) return
         const failed = message.error ?? ""
+        // The inspector says why a GIF or video has no preview.
+        if (Grid.isMotion(item) && failed !== item.thumbError) {
+            const row = rowOf(item.path)
+            item = replaceItem(item, {})
+            if (row >= 0) rows[row] = item
+        }
         const again = message.thumb_url !== "" && item.thumbUrl === message.thumb_url
         delete lostThumbs[message.path]
         item.thumbUrl = message.thumb_url
@@ -463,6 +507,7 @@ FocusScope {
         if (again) item.thumbRev += 1
         const row = rowOf(message.path)
         if (row < 0) return
+        if (row === currentIndex) current = item
         listModel.setProperty(row, "thumbUrl", item.thumbUrl)
         listModel.setProperty(row, "thumbError", item.thumbError)
         listModel.setProperty(row, "thumbRev", item.thumbRev)
@@ -530,6 +575,7 @@ FocusScope {
         search.clear()
         favoritesOnly = false
         orientation = "any"
+        media = "all"
         grid.focusGrid()
     }
 
@@ -553,22 +599,43 @@ FocusScope {
     function applyRow(index) {
         const item = rows[index]
         if (!item || applying) return
+        const problem = Grid.motionProblem(item, motion, fitMode)
+        // Asking again helps only with a file that may have been replaced, and only if its kind can be played at all.
+        if (problem && (!item.corrupt || Grid.playbackProblem(item.media_kind, motion, fitMode))) {
+            notice = {text: "Cannot apply " + item.display_name + ": " + problem, tone: "warning"}
+            return
+        }
         const fields = {target: target, path: item.path, fit_mode: fitMode}
         if (!item.corrupt) { change("apply", fields); return }
         // Retry does ask the helper, because the file may have been replaced since the scan.
         lastApply = {cmd: "apply", fields: fields}
         notice = null
-        applyError = "Cannot apply " + item.display_name + ": image header is unreadable"
+        applyError = "Cannot apply " + item.display_name + ": " + (problem || "image header is unreadable")
     }
 
-    function candidates() { return rows.filter(item => !item.corrupt && !item.thumbError).map(item => item.path) }
+    function candidates() {
+        return rows.filter(item => Grid.isOfMedia(item, randomMedia) && (Grid.isMotion(item)
+            ? !Grid.motionProblem(item, motion, fitMode) : !item.corrupt && !item.thumbError)).map(item => item.path)
+    }
+
+    function noCandidates() {
+        const text = "No " + ({still: "stills", gif: "GIFs", video: "videos"}[randomMedia] ?? "wallpapers") + " to choose from"
+        const matching = rows.filter(item => Grid.isMotion(item) && Grid.isOfMedia(item, randomMedia))
+        // The reason that can be dealt with, rather than a file that is unusable anyway.
+        const closest = matching.find(item => !Grid.fileProblem(item))
+            ?? matching.find(item => item.metadata_state === "unavailable") ?? matching[0]
+        if (closest) return text + ": " + Grid.motionProblem(closest, motion, fitMode)
+        return randomMedia === "still" && rows.some(Grid.isMotion) ? text + ". The list beside Random adds GIFs and videos" : text
+    }
 
     function randomize(cmd) {
         const paths = candidates()
-        if (!paths.length) { notice = {text: "No wallpapers to choose from", tone: "warning"}; return }
+        if (!paths.length) { notice = {text: noCandidates(), tone: "warning"}; return }
         change(cmd, cmd === "shuffle" ? {candidates: paths, fit_mode: fitMode}
             : {target: target, candidates: paths, fit_mode: fitMode})
     }
+
+    function stopAnimation() { change("stop_animation", {target: target}) }
 
     function undo() { if (undoDepth > 0) change("undo", {}) }
 
@@ -581,6 +648,7 @@ FocusScope {
     function applyDone(message) {
         // What hyprpaper shows is true whoever asked for it and whether it worked.
         activeWallpapers = message.active
+        if (message.animations !== undefined) animations = message.animations
         undoDepth = message.undo_depth
         if (!applying || message.request_id !== activeApplyRequestId) return
         endApply()
@@ -796,6 +864,14 @@ FocusScope {
         // Keeps presses between the controls from reaching the scrim.
         MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onWheel: wheel => { wheel.accepted = true } }
 
+        component ColumnsChoice: Choice {
+            theme: app.theme
+            enabled: visible // a hidden button would keep the keyboard
+            label: "Columns"
+            options: [3, 4, 5].map(count => ({value: count, text: String(count), hint: count + " columns"}))
+            value: app.prefs.columns
+            onChosen: value => app.setPrefs({columns: value})
+        }
         component Divider: Rectangle {
             Layout.fillWidth: true
             implicitHeight: 1
@@ -868,17 +944,37 @@ FocusScope {
                 id: targetRow
                 Layout.fillWidth: true
                 spacing: app.theme.unit
+                // What the search could have.
+                readonly property real rest: width - mediaList.width - targetGroup.width - fitList.width - 3 * spacing
+                // The columns move up here if that saves the filters a second line and leaves enough for the search.
+                readonly property real columnsWidth: 3 * app.theme.control + 3 * spacing
+                readonly property bool withColumns: app.compact && rest - columnsWidth >= 130
+                    && favoritesChoice.width + orientationList.width + sortList.width + sortDirection.width + columnsWidth
+                        + randomButton.width + randomList.width + (shuffleButton.visible ? shuffleButton.width + spacing : 0)
+                        + 5 * spacing > width
                 Entry {
                     id: search
                     objectName: "search"
                     theme: app.theme
                     // The rest of the line, or a line of its own if that is too little.
-                    readonly property real rest: targetRow.width - targetGroup.width - fitList.width - 2 * targetRow.spacing
-                    width: rest >= 160 ? rest : targetRow.width
+                    readonly property real rest: targetRow.rest - (targetRow.withColumns ? targetRow.columnsWidth : 0)
+                    width: rest >= (targetRow.withColumns ? 130 : 160) ? rest : targetRow.width
                     placeholderText: "Search wallpapers…"
                     onTextChanged: app.query = text
                     onAccepted: if (listModel.count) grid.focusGrid()
                     Keys.onDownPressed: grid.focusGrid()
+                }
+                Dropdown {
+                    id: mediaList
+                    objectName: "media"
+                    theme: app.theme
+                    width: app.compact ? 108 : 112
+                    label: "Media"
+                    options: [{value: "all", text: "All media"}, {value: "still", text: "Stills"},
+                              {value: "gif", text: "GIFs"}, {value: "video", text: "Videos"}]
+                    value: app.media
+                    shortcut: app.handleSlash
+                    onChosen: value => app.media = value
                 }
                 Row {
                     id: targetGroup
@@ -922,7 +1018,7 @@ FocusScope {
                     id: fitList
                     objectName: "fit"
                     theme: app.theme
-                    width: 140
+                    width: app.compact ? 132 : 140
                     label: "Fit mode"
                     prefix: "Fit: "
                     options: [{value: "cover", text: "Cover"}, {value: "contain", text: "Contain"}, {value: "tile", text: "Tile"}]
@@ -930,15 +1026,20 @@ FocusScope {
                     shortcut: app.handleSlash
                     onChosen: value => app.setPrefs({fit_mode: value})
                 }
+                ColumnsChoice {
+                    objectName: "columnsAbove"
+                    visible: targetRow.withColumns
+                }
             }
             Flow {
                 Layout.fillWidth: true
                 spacing: app.theme.unit
                 Choice {
+                    id: favoritesChoice
                     objectName: "favorites"
                     theme: app.theme
                     label: "Show"
-                    options: [{value: false, text: "All", hint: "All wallpapers"}, {value: true, text: "★ Favorites", hint: "Only favorites"}]
+                    options: [{value: false, text: "All", hint: "All wallpapers"}, {value: true, text: app.compact ? "★" : "★ Favorites", hint: "Only favorites"}]
                     value: app.favoritesOnly
                     onChosen: value => app.favoritesOnly = value
                 }
@@ -970,7 +1071,7 @@ FocusScope {
                     objectName: "sort"
                     theme: app.theme
                     height: app.theme.control
-                    width: 138
+                    width: app.compact ? 132 : 138
                     label: "Sort by"
                     options: [{value: "name", text: "Name"},
                               {value: "mtime", text: app.prefs.sort === "mtime" && app.prefs.sort_dir === "asc" ? "Oldest" : "Newest"},
@@ -980,6 +1081,7 @@ FocusScope {
                     onChosen: value => app.sortBy(value)
                 }
                 ActionButton {
+                    id: sortDirection
                     objectName: "sortDirection"
                     theme: app.theme
                     symbol: true
@@ -988,15 +1090,12 @@ FocusScope {
                     hint: app.prefs.sort_dir === "asc" ? "Ascending, reverse the order" : "Descending, reverse the order"
                     onClicked: app.setPrefs({sort_dir: app.prefs.sort_dir === "asc" ? "desc" : "asc"})
                 }
-                Choice {
+                ColumnsChoice {
                     objectName: "columns"
-                    theme: app.theme
-                    label: "Columns"
-                    options: [3, 4, 5].map(count => ({value: count, text: String(count), hint: count + " columns"}))
-                    value: app.prefs.columns
-                    onChosen: value => app.setPrefs({columns: value})
+                    visible: !targetRow.withColumns
                 }
                 ActionButton {
+                    id: randomButton
                     objectName: "random"
                     theme: app.theme
                     outlined: true
@@ -1004,7 +1103,21 @@ FocusScope {
                     hint: "Apply a random wallpaper (R)"
                     onClicked: app.randomize("random")
                 }
+                Dropdown {
+                    id: randomList
+                    objectName: "randomMedia"
+                    theme: app.theme
+                    height: app.theme.control
+                    width: 84
+                    label: "Random and Shuffle pick from"
+                    options: [{value: "still", text: "Stills"}, {value: "gif", text: "GIFs"},
+                              {value: "video", text: "Videos"}, {value: "all", text: "Mixed"}]
+                    value: app.randomMedia
+                    shortcut: app.handleSlash
+                    onChosen: value => app.randomMedia = value
+                }
                 ActionButton {
+                    id: shuffleButton
                     objectName: "shuffle"
                     theme: app.theme
                     outlined: true
@@ -1086,10 +1199,13 @@ FocusScope {
                 item: app.current
                 monitor: app.reference
                 monitors: app.badges[app.current?.path ?? ""] ?? ""
+                problem: Grid.motionProblem(app.current, app.motion, app.fitMode)
+                canStop: Grid.hasAnimation(app.animations, app.target)
                 applying: app.applying
                 canUndo: app.undoDepth > 0
                 onApplyRequested: app.applyRow(app.currentIndex)
                 onUndoRequested: app.undo()
+                onStopRequested: app.stopAnimation()
             }
             StatusLine {
                 objectName: "strip"
