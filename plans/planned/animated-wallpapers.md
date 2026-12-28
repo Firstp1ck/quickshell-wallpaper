@@ -1,35 +1,31 @@
 # Animated wallpapers in Quickshell Wallpaper
 
-**Status** · Council planning complete. Implementation and renderer trials are pending.
+**Status** · Pending a new council review and isolated renderer trials.
 
 ## Goal
 
 Browse stills, GIFs, and videos in the existing gallery and apply them to one monitor or all connected monitors. GIFs and videos loop silently. Active badges reflect what each monitor is showing, and Undo works across media types and partial failures.
 
-Keep hyprpaper for stills, including BMP and Tile. Use one optional motion renderer per animated monitor. Keep assignments session-only and preserve the existing login setup. The renderer choice is the first implementation gate.
+Keep hyprpaper for stills, including BMP and Tile. Use one optional motion renderer per animated monitor. Keep assignments session-only and preserve the existing login setup. Use gSlapper for both GIFs and videos.
 
-## Council decision
+## Renderer decision
 
-One read-only round, based on `1dac629`. All three members recommended keeping hyprpaper for stills.
+The picker skips GIFs and videos today. Selecting either should start gSlapper only on the requested outputs. The user chose gSlapper, superseding the earlier mpvpaper recommendation. Keep the host dependency optional. If it is missing or cannot safely target a monitor, explain the reason and leave the current wallpaper in place.
 
-| Member | Motion renderer | Reason |
-| --- | --- | --- |
-| Claude Opus 5.6 | mpvpaper first | Exact connector matching and structured playback queries. The memory and hotplug reports require a trial. |
-| GPT 6.3 Astra | gSlapper first | Per-output IPC, explicit layer selection, and session-state controls. Its query and mapped surface alone cannot confirm playback. |
-| Gemini 4 Neon | mpvpaper first | JSON IPC can confirm the current file and decoded video state. Fall back to gSlapper if mpvpaper fails the runtime trial. |
+Target [gSlapper v1.6.0](https://github.com/Nomadcxx/gSlapper/tree/42cbc83f66aa49f6709e74e241606cb900ef0e9d). The [output matcher](https://github.com/Nomadcxx/gSlapper/blob/v1.6.0/src/output_metadata.c) accepts substrings of the selector. Before launch, check every connector and description-derived identifier against the proposed selector. For example, eDP-1 also selects DP-1. Prefer the connector, then a unique verified identifier. Reject wildcards, empty and ambiguous selectors. Recheck topology and owned layers after launch and on changes. Stop affected children on ambiguity or removal.
 
-Start with **mpvpaper 1.9**, with **gSlapper 1.6.0** as the trial fallback. mpvpaper's structured evidence fits the app's existing rule that success requires a confirmed assignment. Open memory and disconnect issues prevent treating this as a final renderer decision. gSlapper's tagged source permits overlapping connector matches such as `eDP-1` and `DP-1`, constructs some file URIs without escaping, and can silently display the first GIF frame when its decoder is missing. Test these cases if it becomes the candidate. Implement only the renderer that passes. [mpvpaper memory report](https://github.com/GhostNaN/mpvpaper/issues/117) · [mpvpaper disconnect report](https://github.com/GhostNaN/mpvpaper/issues/97) · [mpv JSON IPC](https://mpv.io/manual/stable/#json-ipc) · [gSlapper output matching](https://github.com/Nomadcxx/gSlapper/blob/v1.6.0/src/output_metadata.c) · [gSlapper renderer and IPC source](https://github.com/Nomadcxx/gSlapper/blob/v1.6.0/src/main.c)
+The [player](https://github.com/Nomadcxx/gSlapper/blob/v1.6.0/src/main.c) prefixes raw paths with file:// and limits query responses to 512 bytes. Pass a percent-encoded absolute local file URI and verify exact round-trip including the final newline. Reject invalid or oversized requests before launch. Preserve the canonical path separately for gallery identity. Use a private IPC socket, --no-save-state and explicit no-audio loop options. Test the actual fit mappings with pixels.
 
 ## 0. Prove the renderer contract
 
 Use a disposable Hyprland 0.57.2 / hyprpaper 0.8.5 session. Record exact renderer, distro package, media libraries, compositor, and GPU versions. Run stays within the session and only uses generated fixtures. Save the results before starting the adapter.
 
 - Exercise GIF, single-frame GIF, MP4, WebM, MKV, and MOV. Confirm that multi-frame fixtures visibly advance and loop, and that one-frame GIFs stay visible. Use fixtures with an audio track to verify silence. Check Cover and Contain on normal, rotated, and fractionally scaled outputs.
-- Require a bounded startup result. For mpvpaper, combine matching canonical path, file-loaded or equivalent fresh decoded-video evidence, and a mapped layer with the expected PID on exactly the target output. A socket, successful command response, or elapsed timer is insufficient. For gSlapper, prove equivalent readiness with its build-specific playback notification or another reliable signal. Reject a frozen animated GIF.
+- Require a live owned child, a fresh pipeline PLAYING signal from that launch (trial --systemd with a dedicated private NOTIFY_SOCKET or the verbose pipeline event), a complete matching playing/video query and a mapped layer belonging to that PID on exactly the target output. Bound startup and continuously drain any logging. Query derives status from the pause flag. It cannot prove decoding. Reject image fallback for GIFs. Verify gst-libav demux and decode support, video stream presence and visible progress in the trial. Test whether single-frame GIFs satisfy this contract. Record incompatible cases before proceeding.
 - Start on the background layer. Verify its ordering against hyprpaper on the target version using layer data and pixels, including an external hyprpaper reapply of the same file. If background ordering cannot reliably identify the visible owner, try the bottom layer and check that panels, desktop widgets, clicks, fullscreen and Peek still behave correctly. Adopt one verified rule. In background mode an external still that covers motion wins. In bottom mode a change behind motion updates the base and is revealed when motion stops.
 - Verify bad codecs, failed starts, bad paths, stale sockets, hotplug and replug, renderer crash, session exit, and two different wallpapers at once. Check long filenames, spaces, commas, percent signs, hash signs and Unicode. Any unexpected layer on a second monitor fails the trial. Reject requests involving path encodings the renderer cannot round-trip.
 - Run an eight-hour loop soak on representative target hardware with two monitors. Record process and GPU memory, startup time, CPU/GPU load and thermal behavior. Pass when memory plateaus after warm-up, starts fit the configured deadline, and repeated replacements leave no extra process, socket or layer. Record fullscreen and idle behavior as well. Do not enable auto-pause unless it passes on the target compositor version.
-- If mpvpaper fails the readiness, layering, lifecycle, or soak contract, run the same gate for gSlapper. Verify animated GIF capability with `gst-libav` and test already escaped local URIs and unambiguous connector selection. If both fail, defer motion and record the exact blocker. [Layer-shell ordering contract](https://wayland.app/protocols/wlr-layer-shell-unstable-v1) · [gSlapper IPC](https://nomadcxx.github.io/gSlapper/docs/user-guide/ipc-control/)
+- If the stock build fails a required check, record the failing fixture, command and output. Resolve any change to supported behavior or dependencies before implementing the affected path. Do not switch players.
 
 ## 1. Share wallpaper state between the picker and CLI
 
@@ -67,10 +63,23 @@ Keep Undo in the helper with its existing 50-entry limit. Store prior and expect
 - Run the final Python and QML suites, Qt 6 lint, and AppImage session checks, both with and without optional tools. Verify the AppImage can use the host renderer after unmount, and that the AppImage and checkout coordinate in the same session. Keep the renderer and its codec/probe requirements as optional host dependencies. Document supported versions, setup and Stop animation in the existing docs.
 - Repeat the visual transition and hotplug matrix with the integrated app in a disposable session. Record final trial evidence and compare it with the chosen renderer contract. Roll back by stopping app-owned motion and using the existing still picker. Any live desktop rollout or package installation is a separate action.
 
-## Progress
+## Delivery checklist
 
-- [x] Council recommendations collected and reconciled.
-- [ ] Renderer contract verified and candidate selected.
-- [ ] Coordinator and renderer integrated.
-- [ ] Gallery, CLI and Undo verified.
-- [ ] AppImage, live compositor checks and rollout docs verified.
+All items target `feat/gslapper-wallpapers`. Record each result and any remaining gap here.
+
+| Item | Owner | Evidence required | State |
+| --- | --- | --- | --- |
+| 1. Confirm scope and review design | Council | Three decisions and edge-case dispositions | Pending |
+| 2. Verify renderer, outputs, paths, audio, fits and ownership (§0) | Orchestrator | Isolated fixture results, layers, pixels, failure and cleanup logs | Pending |
+| 3. Check resource use (§0) | Orchestrator | Eight-hour two-output measurements and replacement counts | Pending |
+| 4. Share state and supervise gSlapper (§1–2) | Backend worker | Still regressions, concurrency, bounded lifecycle, disconnect and crash tests | Pending |
+| 5. Apply, Stop, Random, Shuffle and Undo (§2–3) | Backend worker | Picker and CLI transition matrix including partial failure | Pending |
+| 6. Discover media and cache posters (§3) | Media worker | Decoder fixtures, cancellation, cache and first-chunk timings | Pending |
+| 7. Update picker and protocol (§3) | UI worker | Shared fixtures, QML tests, screenshots and GUI failure cases | Pending |
+| 8. Verify distribution and documentation (§4) | Packaging worker and orchestrator | AppImage with and without tools, session lifetime, setup and rollback | Pending |
+| 9. Review and verify integration (§4) | Orchestrator | Wave reviews, final suites, lint, visual matrix and cleanup | Pending |
+| 10. Prepare unmerged PR | Orchestrator | Current base, checks and two fresh reviews | Pending |
+
+## Problems
+
+- gSlapper is absent from PATH. Use a disposable local build. Leave the live session and global packages unchanged.
