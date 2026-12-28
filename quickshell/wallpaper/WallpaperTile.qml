@@ -10,6 +10,8 @@ Item {
     required property int pixelWidth
     required property int pixelHeight
     required property bool corrupt
+    required property string mediaKind
+    required property string metadataState
     required property string thumbUrl
     required property int thumbRev // counts deliveries of an unchanged thumbUrl
     required property string thumbError
@@ -17,7 +19,10 @@ Item {
     property bool focused: false // the grid has the keyboard
     property bool favorite: false
     property string monitors // that show this wallpaper
-    readonly property bool broken: corrupt || thumbError !== ""
+    readonly property bool motion: mediaKind !== "still"
+    // Without a preview a GIF or video can still be fine.
+    readonly property bool broken: corrupt || (!motion && thumbError !== "")
+    readonly property string sizeText: Grid.sizeText(metadataState, pixelWidth, pixelHeight)
     readonly property alias imageStatus: image.status
     readonly property alias imageSource: image.source
     readonly property size imageSize: Qt.size(image.implicitWidth, image.implicitHeight)
@@ -28,7 +33,7 @@ Item {
     signal thumbLost() // the delivered thumbnail cannot be loaded, for example after an eviction
 
     Accessible.role: Accessible.ListItem
-    Accessible.name: [displayName, broken ? "unreadable image" : Grid.formatResolution(pixelWidth, pixelHeight),
+    Accessible.name: [displayName, motion ? mediaBadge.text : "", broken ? Grid.unreadable(mediaKind) : sizeText,
         monitors ? "active on " + monitors : "", favorite ? "favorite" : ""].filter(Boolean).join(", ")
     Accessible.selected: current
 
@@ -62,11 +67,13 @@ Item {
         color: tile.theme.surfaceRaised
 
         LabelText {
+            objectName: "placeholder"
             theme: tile.theme
             anchors.fill: parent
             anchors.margins: tile.theme.unit
             visible: image.status !== Image.Ready || tile.broken
-            text: tile.broken ? "✕\nUnreadable image" : "…"
+            text: tile.broken ? "✕\n" + Grid.unreadable(tile.mediaKind).replace("u", "U")
+                : tile.motion && (tile.thumbError || tile.metadataState === "unavailable") ? "No preview" : "…"
             color: tile.broken ? tile.theme.error : tile.theme.muted
             font.pixelSize: tile.theme.tiny
             horizontalAlignment: Text.AlignHCenter
@@ -103,6 +110,23 @@ Item {
             }
         }
         Rectangle {
+            visible: tile.motion
+            anchors { left: parent.left; bottom: parent.bottom; margins: tile.theme.unit }
+            width: mediaBadge.implicitWidth + 2 * tile.theme.unit
+            height: mediaBadge.implicitHeight + tile.theme.unit
+            radius: tile.theme.unit
+            color: tile.theme.badgeBackdrop
+            LabelText {
+                id: mediaBadge
+                objectName: "mediaBadge"
+                theme: tile.theme
+                anchors.centerIn: parent
+                text: tile.mediaKind === "gif" ? "GIF" : "Video"
+                font.bold: true
+                font.pixelSize: tile.theme.tiny
+            }
+        }
+        Rectangle {
             visible: star.visible
             anchors.fill: star
             radius: tile.theme.unit
@@ -129,7 +153,7 @@ Item {
         id: resolution
         theme: tile.theme
         anchors { right: parent.right; rightMargin: tile.theme.unit + 2; top: frame.bottom; bottom: parent.bottom }
-        text: Grid.formatResolution(tile.pixelWidth, tile.pixelHeight)
+        text: tile.sizeText
         color: tile.theme.muted
         font.pixelSize: tile.theme.tiny
     }

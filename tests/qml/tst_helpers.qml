@@ -135,6 +135,72 @@ TestCase {
         compare(Grid.describe(named("tower.jpg"), null), "1440×2560 (9:16) · 1.1 MB · linked")
         compare(Grid.describe(named("broken.jpg"), monitors[0]), "unreadable image · 17 B")
     }
+    readonly property var player: ({available: true, error: "", video_error: ""})
+    function mediaItems() { return fixture("scan_media").find(each => each.event === "scan_chunk").items }
+
+    function test_media_filter() {
+        const all = mediaItems()
+        compare(names(Grid.filterItems(all, {media: "still"})), ["forest.jpg"])
+        compare(names(Grid.filterItems(all, {media: "gif"})), ["damaged.gif", "rain.gif"])
+        compare(Grid.filterItems(all, {media: "video"}).length, 5)
+        compare(Grid.filterItems(all, {media: "all"}).length, 8)
+        const older = items.map(each => { const item = Object.assign({}, each); delete item.media_kind; return item })
+        compare(Grid.filterItems(older, {media: "still"}).length, 6, "without a kind it is a still")
+    }
+    function test_items_without_a_size_come_last_data() {
+        return [{sort: "resolution", dir: "asc"}, {sort: "resolution", dir: "desc"}, {sort: "aspect", dir: "asc"},
+                {sort: "aspect", dir: "desc"}].map(each => Object.assign(each, {tag: each.sort + " " + each.dir}))
+    }
+    function test_items_without_a_size_come_last(data) {
+        const sorted = names(Grid.sortItems(mediaItems(), data.sort, data.dir, 1.7778))
+        compare(sorted.slice(3), ["cover art only.mp4", "damaged.gif", "drive.mkv", "huge.mov", "phone.mp4"])
+    }
+    function test_motion_problem_data() {
+        const old = {available: false, error: "Needs a player", video_error: ""}
+        const unprobed = {available: true, error: "", video_error: "Install ffmpeg"}
+        return [{tag: "video", item: {}, problem: ""},
+                {tag: "video with contain", item: {}, fit: "contain", problem: ""},
+                {tag: "GIF", item: {media_kind: "gif"}, problem: ""},
+                {tag: "missing preview", item: {thumbError: "no ffmpeg"}, problem: ""},
+                {tag: "GIF without a video checker", item: {media_kind: "gif"}, motion: unprobed, problem: ""},
+                {tag: "video without a video checker", item: {}, motion: unprobed, problem: "Install ffmpeg"},
+                {tag: "no player", item: {}, motion: old, problem: "Needs a player"},
+                {tag: "older helper", item: {}, motion: null, problem: "Playing GIFs and videos is not available"},
+                {tag: "still without a player", item: {media_kind: "still"}, motion: old, fit: "tile", problem: ""},
+                {tag: "tile", item: {}, fit: "tile", problem: "Tile works only with stills, choose Cover or Contain"},
+                {tag: "pending", item: {metadata_state: "pending"}, problem: "The video is still being checked"},
+                {tag: "unavailable", item: {metadata_state: "unavailable"}, problem: "The video could not be checked"},
+                {tag: "corrupt", item: {metadata_state: "corrupt", corrupt: true}, problem: "The video is unreadable"},
+                {tag: "too large", item: {media_error: "Too large"}, problem: "Too large"},
+                {tag: "rotated", item: {rotation: 90}, problem: "Rotated videos cannot be played"},
+                {tag: "mirrored", item: {mirrored: true}, problem: "Mirrored videos cannot be played"},
+                {tag: "wide pixels", item: {sample_aspect: "4:3"}, problem: "A video with non-square pixels cannot be played"}]
+    }
+    function test_motion_problem(data) {
+        const item = Object.assign({}, mediaItems().find(each => each.display_name === "ocean.mp4"), data.item)
+        compare(Grid.motionProblem(item, data.motion === undefined ? player : data.motion, data.fit ?? "cover"), data.problem)
+    }
+    function test_has_animation() {
+        const running = {"DP-1": "/a.gif"}
+        compare(Grid.hasAnimation(running, "all", player), true)
+        compare(Grid.hasAnimation(running, "DP-1", player), true)
+        compare(Grid.hasAnimation(running, "DP-2", player), false)
+        compare(Grid.hasAnimation({}, "all", player), false)
+        for (const unknown of [null, {"DP-1": null}]) {
+            compare(Grid.hasAnimation(unknown, "DP-1", player), true)
+            compare(Grid.hasAnimation(unknown, "DP-1", {available: false}), false)
+        }
+    }
+    function test_media_wording() {
+        compare([0, 400, 12480, 59600, 61000, 3661000].map(Grid.formatDuration), ["", "0:01", "0:12", "1:00", "1:01", "1:01:01"])
+        const all = mediaItems(), media = name => all.find(each => each.display_name === name)
+        compare(Grid.describe(media("ocean.mp4"), monitors[0]), "3840×2160 (16:9 · Matches DP-1) · 0:12 · 20.0 MB")
+        compare(Grid.describe(media("drive.mkv"), monitors[0]), "checking… · 7.0 MB")
+        compare(Grid.describe(Object.assign({}, media("drive.mkv"), {metadata_state: "unavailable"}), null), "not checked · 7.0 MB")
+        compare(Grid.describe(media("damaged.gif"), monitors[0]), "unreadable GIF · 12 B")
+        compare(Grid.describe(Object.assign({}, media("rain.gif"), {thumbError: "broken frame"}), null),
+            "640×360 (16:9) · 2.0 MB · no preview: broken frame")
+    }
     function test_badges() {
         compare(Grid.badges({"DP-1": "/a", "DP-2": "/a", "DP-3": ""}), {"/a": "DP-1, DP-2"})
         compare(Grid.badges(null), {})

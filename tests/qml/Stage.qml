@@ -63,6 +63,17 @@ Item {
         test.waitForRendering(app)
         sent = []
     }
+    readonly property var player: ({available: true, error: "", video_error: ""})
+    // The picker with stills, GIFs and videos, of which some are still being checked. `state` changes the state event.
+    function openMedia(state) {
+        app.show()
+        app.receive(Object.assign(fixture("state_initial"), {motion: player, animations: {}, motion_timeout_ms: 25000}, state))
+        for (const event of fixture("scan_media")) app.receive(Object.assign(event, {generation: app.generation}))
+        test.waitForRendering(app)
+        sent = []
+    }
+    function media() { return fixture("media_ready").map(event => Object.assign(event, {generation: app.generation})) }
+    function choose(name) { app.choose(app.rows.findIndex(each => each.display_name === name)) }
     // The recorded result as the answer to the newest request.
     function answer(name, more) {
         app.receive(Object.assign(fixture(name), {request_id: app.activeApplyRequestId}, more))
