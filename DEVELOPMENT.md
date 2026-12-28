@@ -12,6 +12,7 @@ Contributor guide covering architecture, source layout, wire protocol contracts,
 - Qt 6 Declarative with `/usr/lib/qt6/bin/qmllint` and `/usr/lib/qt6/bin/qmltestrunner` on Arch Linux. Use Qt 6 tools if your distribution also provides Qt 5.
 - `shellcheck`, `rg` and `lua` for static checks and Lua snippet tests.
 - Quickshell 0.3.x for linting `shell.qml` with the real Quickshell modules. Hyprland 0.57.x and hyprpaper 0.8.x are needed for [live desktop verification](docs/gui-workflows.md).
+- `ffmpeg` and `ffprobe` for the video tests. Playing GIFs and videos in a real session also needs [`gslapper-qsw`](packaging/gslapper/README.md). The automated tests use a fake player.
 
 Run the checks from the repository root. They use the checkout directly and need no changes to `~/.local/bin` or `~/.config`.
 
@@ -19,20 +20,28 @@ Run the checks from the repository root. They use the checkout directly and need
 
 | Path | Responsibility |
 | --- | --- |
-| `backend/hyprpaper.py` | Argument-array `hyprctl` adapter, monitor `transform` swap, `listactive` parser, `flock` apply coordination, scaled deadlines, Random/Shuffle planners |
+| `backend/hyprpaper.py` | Argument-array `hyprctl` adapter for stills, monitor `transform` swap, `listactive` parser, `flock` apply lock and scaled deadlines |
+| `backend/coordinator.py` | Applies stills and animations for the picker and the CLI under one lock, and judges each monitor by what is observed afterwards |
+| `backend/layers.py` | Combines the still and the animation of each monitor into what is visible, and holds the time limits of actions with animations |
+| `backend/picks.py` | File checks before a change, target resolution, Random/Shuffle planners |
+| `backend/undo.py` | Session Undo stack over both layers |
+| `backend/media.py` | Media kinds, and bounded `ffprobe`/`ffmpeg` jobs for video checks and posters |
+| `backend/motion.py`, `backend/motion_protocol.py` | Client of the motion supervisor, renderer capability check, and the command lines, socket paths and messages both sides share |
+| `backend/motion_supervisor.py` | Detached process per Hyprland session that starts, verifies and ends one `gslapper-qsw` per animated monitor |
 | `backend/image_header.py` | Pure-Python PNG/JPEG/WebP/BMP header dimension reader and TIFF EXIF orientation parser (runs before Pillow opens a file) |
 | `backend/raster.py` | Explicit 100 MP pixel cap, full raster decode and killable decoder subprocess (`python3 -m backend.raster`) |
 | `backend/scanner.py` | Directory traversal with `(st_dev, st_ino)` symlink-cycle protection, canonical-path deduplication, chunked streaming and stat-keyed metadata cache |
 | `backend/thumbs.py` | Disk thumbnail cache (`480x270` JPEG, `reducing_gap=3.0`, post-resize EXIF transpose, LRU pruning) and `--worker` subprocess server |
 | `backend/prefs.py` | Atomic UI preferences store (`prefs.json`), `os.fsencode` path checks, non-clobbering `.damaged` backups and unwritable fallback |
 | `backend/theme.py` | Event-driven `Gio.DBus` watcher for `org.freedesktop.portal.Settings.SettingChanged` (`org.freedesktop.appearance` `color-scheme`) |
-| `backend/helper.py` | Resident JSONL RPC server, generation gate, short-lived multi-process thumbnail pool, scan worker, serial apply worker and session Undo stack |
-| `backend/cli.py` | Headless `random` and `apply` entry point sharing `backend/hyprpaper.py` and the cross-process apply lock |
+| `backend/helper.py` | Resident JSONL RPC server, generation gate, short-lived multi-process thumbnail pool, scan worker and serial apply worker |
+| `backend/cli.py` | Headless `random`, `apply` and `stop-animation` entry point sharing `backend/coordinator.py` and the cross-process apply lock |
 | `quickshell/wallpaper/Theme.qml` | Sole color, spacing, geometry, typography and motion token owner (atomic dark and light palettes) |
 | `quickshell/wallpaper/App.qml` | Main picker UI, `ListModel` ingestion, keyboard/Peek/scrim state machine, Inspector Strip, ErrorBanner and StatusLine (zero `Quickshell` imports) |
 | `quickshell/wallpaper/shell.qml` | Persistent `ShellRoot`, `IpcHandler`, `Process` helper supervisor and `LazyLoader`-backed `PanelWindow` overlay |
 | `quickshell/wallpaper/size.js`, `grid.js` | Pure screen clamping, column clamping, filtering, sorting and rotated-monitor aspect fit hints |
 | `bin/quickshell-wallpaper` | `flock`-serialized Bash controller (`qs ipc -p <config> call -- wallpaper ...`) |
+| `packaging/appimage/`, `packaging/gslapper/` | AppImage build, and the patch and local build of the optional motion renderer |
 | `hypr/wallpaper.lua` | Opt-in Hyprland 0.57 Lua keybind and login-start snippet |
 | `docs/protocol.md`, `docs/design-brief.md`, `docs/gui-workflows.md` | Wire protocol contract, UI design brief and manual verification checklist |
 | `tests/fakes/hyprctl`, `tests/fixtures/protocol/` | Isolated fake `hyprctl` binary and shared JSONL protocol fixtures consumed by both Python and QML tests |
@@ -41,7 +50,8 @@ Run the checks from the repository root. They use the checkout directly and need
 ## Architecture and control flow
 
 1. **Single sources of truth:**
-   - `hyprpaper` IPC (`hyprctl hyprpaper listactive` and `wallpaper`) owns active wallpaper assignments (session-only, never persisted to disk).
+   - `hyprpaper` IPC (`hyprctl hyprpaper listactive` and `wallpaper`) owns still assignments (session-only, never persisted to disk).
+   - The motion supervisor owns animations in memory. A visible animation covers the still, and `backend/layers.py` derives the effective wallpaper from both.
    - Hyprland (`hyprctl -j monitors`) owns connected monitors, dimensions and `transform`.
    - `Theme.qml` owns all palette, spacing and typography literals (verified by a zero-match literal-color scan outside `Theme.qml`).
 2. **Overlay memory lifecycle (`shell.qml`):**
@@ -52,14 +62,19 @@ Run the checks from the repository root. They use the checkout directly and need
    - Main stdin reader thread parses commands immediately, updates `GenerationGate` and routes requests without blocking.
    - Single `ScanWorker` thread checks cancellation between files and streams 50-item `scan_chunk` batches.
    - `ThumbnailPool` resolves warm cache hits inline from a directory snapshot (verified with `os.stat` before emitting `thumb_ready`) and dispatches cache misses to up to `min(8, max(2, cpu_count // 2))` short-lived `backend.thumbs --worker` subprocesses reaped after 1.5 s idle or immediately on `close`.
-   - Single serial apply worker executes `apply`, `random`, `shuffle` and `undo` keyed by `request_id` (never cancelled by scan generations).
+   - Single serial apply worker executes `apply`, `random`, `shuffle`, `stop_animation` and `undo` keyed by `request_id` (never cancelled by scan generations).
    - `ThemeWatcher` thread runs a `GLib.MainLoop` subscribed to portal `SettingChanged` and exits cleanly via `MainLoop.quit()` on stdin EOF.
-4. **Decoupled UI testability:**
+4. **Animation lifetime (`backend/motion_supervisor.py`):**
+   - The first animation starts the supervisor in its own process session, without the picker's start mark, so `quickshell-wallpaper stop` doesn't end it. It exits with the compositor or when it loses Hyprland's event stream.
+   - Its runtime directory depends on the Wayland display and Hyprland instance, not on the install path. A checkout and an AppImage therefore reach the same supervisor. It accepts status and stop requests from any version, but start requests only for its own protocol number.
+   - A player counts as started after its own `READY=1`, a `query` reply with the exact file and a mapped `bottom` layer on only the requested monitor. At most two players start at once. The old one ends after that.
+   - Players die with the supervisor through a parent-death signal, and the supervisor ends them when their monitor is removed.
+5. **Decoupled UI testability:**
    - Only `shell.qml` imports `Quickshell`. `App.qml` and all controls import only standard Qt 6 QML modules so `/usr/lib/qt6/bin/qmltestrunner` tests the real UI offscreen against `tests/fixtures/protocol/*.json`.
 
 ## Interfaces and contracts
 
-The complete newline-delimited JSON protocol between `shell.qml`/`App.qml` and `backend/helper.py` is documented in [docs/protocol.md](docs/protocol.md) and pinned by 14 shared fixtures in `tests/fixtures/protocol/` validated by `tests/python/protocol_schema.py` and loaded by `tests/qml/tst_app.qml`.
+The complete newline-delimited JSON protocol between `shell.qml`/`App.qml` and `backend/helper.py` is documented in [docs/protocol.md](docs/protocol.md) and pinned by the shared fixtures in `tests/fixtures/protocol/` validated by `tests/python/protocol_schema.py` and loaded by `tests/qml/tst_app.qml`.
 
 `IpcHandler` (`target: "wallpaper"` in `quickshell/wallpaper/shell.qml`) exposes explicitly typed methods required by Quickshell 0.3.x:
 
@@ -77,7 +92,8 @@ function snapshot(): string
 
 - **Canonical identity:** Every scanned file, duplicate check, `listactive` lookup, favorite entry, thumbnail cache key and Undo record is keyed by `os.path.realpath(path)` while UI labels preserve the discovered symlink/display path.
 - **Apply deadlines and reconciliation:** Per-call `hyprctl` timeout is `1.5 s`; overall helper budget is `max(5.0, 1.5 * monitor_count + 2.5)` seconds reserving `1.5 s` for final `listactive` reconciliation; UI safety timer is `helper_budget + 3.0 s`. Raster decoding runs in a killable subprocess (`backend/raster.py`) with a kill margin inside the budget. Observed badges always reconcile from final `listactive` (even after timeout or partial failure), while `ok: true` and `Assigned` wording require both exit status 0 and canonical `listactive` match.
-- **Session Undo:** Stores up to 50 entries in helper memory covering only monitors whose observed `listactive` path changed (including `path -> ""`). On `undo`, prior files undergo full path and raster validation; disconnected monitors and unreadable files are reported as `skipped` and dropped, while only still-failed connected monitors remain on top of the stack for retry.
+- **Animation deadlines:** Requests that involve GIFs or videos use the longer limit sent as `motion_timeout_ms`, which covers file checks, the lock and every monitor. Still-only requests keep the short one.
+- **Session Undo:** Stores up to 50 entries in helper memory. For stills an entry covers only monitors whose observed `listactive` path changed (including `path -> ""`). With an animation it holds the still and the animation, and leaves a still alone that another program changed meanwhile. See [docs/protocol.md](docs/protocol.md#undo). On `undo`, prior files undergo full path and raster validation; disconnected monitors and unreadable files are reported as `skipped` and dropped, while only still-failed connected monitors remain on top of the stack for retry.
 - **Cache invalidation:** Thumbnail cache keys hash `v1|<canonical_path>|<mtime_ns>|<size>|480x270`. `ScanWorker`'s in-memory metadata cache (cap 4096) keys on `(canonical_path, st_dev, st_ino, st_mtime_ns, st_ctime_ns, st_size)` so atomic replacements with identical size and mtime still invalidate.
 - **Stale responses and Peek safety:** `GenerationGate` serializes generation cancellation (`close` / new `scan`) with stdout publication under one lock so closed generations emit zero trailing events. `App.qml` tracks `activeApplyRequestId`, resets `applying` and `undoDepth` on `helperStopped`, and transfers focus to top-level `peekCatcher` above the disabled card during Peek.
 
@@ -128,6 +144,9 @@ Measured on a 32-thread host with a real 109-wallpaper collection (537 MB, PNG/J
 - Keep `quickshell/wallpaper/App.qml` and its child components free of `Quickshell` imports and color literals so offscreen Qt 6 tests and theme-token isolation keep passing.
 - If a future `hyprpaper` release fixes the upstream `STRETCH -> "fit" -> cover` IPC bug, verify it visually on an asymmetric image before re-enabling `stretch` in `backend/hyprpaper.py` and `quickshell/wallpaper/App.qml`.
 
+- To move to another gSlapper release, update the pinned commit and patch in `packaging/gslapper`, run its `test.sh` and repeat the [animation workflows](docs/gui-workflows.md#animated-wallpapers). Change the capability marker if the command line contract changes.
+- Raise `PROTOCOL` in `backend/motion_protocol.py` when a start request changes its meaning. Status and stop must stay compatible, because an older supervisor can still be running after an update.
+
 ## AppImage releases
 
 The [AppImage release workflow](.github/workflows/release.yml) runs on x86_64 Linux. A manual run gives you an Actions artifact for testing. Pushing a new `vMAJOR.MINOR.PATCH` tag starts the same build and publishes a GitHub release with the AppImage and its SHA-256 checksum after the packaged session test passes.
@@ -138,7 +157,12 @@ To build locally on x86_64 Linux, install `curl`, `desktop-file-validate`, `file
 bash packaging/appimage/build.sh v0.1.0 dist
 (cd dist && sha256sum --check quickshell-wallpaper-v0.1.0-x86_64.AppImage.sha256)
 TEST_WALLPAPER_APPIMAGE="$PWD/dist/quickshell-wallpaper-v0.1.0-x86_64.AppImage" \
-    pytest -q tests/integration/test_controller.py::test_appimage_session
+    pytest -q tests/integration/test_controller.py::test_appimage_session \
+    tests/integration/test_motion_packaging.py
 ```
 
-The test uses fake Quickshell and hyprpaper commands. It checks that the AppImage can reach the same daemon across invocations and use the packaged Python backend.
+The session test uses fake Quickshell and hyprpaper commands. It checks that the AppImage can reach the same daemon across invocations and use the packaged Python backend.
+
+The packaging test checks that the payload has every source file. It also checks that the installed copy finds a renderer on the host after the image is gone, with the caller's `PATH` and `LD_LIBRARY_PATH` unchanged. Without `TEST_WALLPAPER_APPIMAGE` it runs `build.sh` with replaced downloads and covers `AppRun` only, not the AppImage runtime.
+
+`AppRun` copies the payload to the user's data directory and runs it there, so the picker, the motion supervisor and the players don't depend on the mounted image. The AppImage contains no libraries, renderer or codecs. `AppRun` removes `APPDIR`, `APPIMAGE` and `OWD` and passes everything else on, so host tools load host libraries.

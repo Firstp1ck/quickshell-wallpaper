@@ -30,6 +30,27 @@
 | Narrow / fractionally scaled monitor layout (`960×540` and `800×450` logical) with compact controls and clamped dropdowns | PASS |
 | Backend helper crash recovery (`pkill -9` -> auto-reconnect and immediate manual `Retry`) | PASS |
 
+## Animated wallpapers
+
+Not run with the integrated picker yet. Use a disposable Hyprland session with two outputs, hyprpaper, `gslapper-qsw`, FFmpeg and generated test clips. Add a result to the table above after a workflow has been run.
+
+| Workflow | Expected result |
+| --- | --- |
+| Browse a folder with stills, GIFs and videos, then switch **Media** between its four choices | Tiles appear before videos are checked. Previews, sizes and durations follow |
+| Apply a GIF to one output and a video to the other, with Cover and Contain | Each plays only on its output, without sound. Badges match |
+| Select a GIF while the fit mode is Tile, a rotated video and an audio-only file | Apply is refused with a reason. The wallpaper stays |
+| Replace still, GIF and video with each other, including a file that fails to start | The earlier wallpaper stays until the new one is visible, also after a failure |
+| **Stop animation** on one output, then Undo | The still appears on that output only. Undo starts the animation again |
+| Apply a GIF over still A, then still B, and press Undo twice | The GIF returns first, then A |
+| Change the still with `hyprctl hyprpaper wallpaper` while a GIF covers it, then stop the GIF | The changed still appears |
+| **Random** and **Shuffle All** with the default list, then with GIFs, Videos and Mixed | Only stills by default, then only the chosen kinds |
+| Close the picker, run `quickshell-wallpaper stop`, then `stop-animation` | The animation plays on until `stop-animation` |
+| Play on `eDP-1`, connect `DP-1`, then unplug and replug `eDP-1` | Nothing plays on `DP-1`. The animation ends with the unplug and doesn't return |
+| End a player with `kill` | The still appears. Badges are correct after a refresh |
+| Start a GIF with the AppImage and stop it from a checkout | Both control the same animation |
+| Remove `gslapper-qsw`, `ffprobe` and `ffmpeg` from `PATH` one at a time | Stills keep working, and the picker names the missing tool |
+| Use panels, desktop clicks, a fullscreen window and Peek while a video plays | Panels and clicks work as before, and Peek shows the video |
+
 ## Potential workflows
 
 - Rapid scroll and viewport thumbnail reprioritization across 100+ wallpapers after disk cache eviction.
