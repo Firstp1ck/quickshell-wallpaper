@@ -17,7 +17,12 @@ Item {
     readonly property int room: Math.max(1, width - theme.gap) // the scroll bar has the gap after the last column
     readonly property int columns: Size.effectiveColumns(preferredColumns, room)
     readonly property int tileWidth: Math.max(1, Math.floor((room - (columns - 1) * theme.gap) / columns))
-    readonly property int tileHeight: Math.round((tileWidth - 8) * 9 / 16) + 4 + caption
+    // 16:9 previews, cropped more where the gallery is lower than one row, so that badges and names stay in view.
+    // The smallest one still has room for the badges at its top and bottom.
+    readonly property int naturalHeight: Math.round((tileWidth - 8) * 9 / 16) + 4 + caption
+    readonly property int lowHeight: Math.max(64 + 4 + caption, height - theme.gap)
+    readonly property bool low: height > 0 && lowHeight < naturalHeight
+    readonly property int tileHeight: low ? lowHeight : naturalHeight
     readonly property bool atTop: view.contentY <= view.originY
     readonly property real baseWheelStep: 72 // Qt Quick Flickable's default vertical step per 120-unit wheel notch
     readonly property real wheelSpeed: 3
@@ -35,6 +40,13 @@ Item {
     function tileAt(index) {
         view.forceLayout()
         return view.itemAtIndex(index)
+    }
+    // How much of the tile is in view, in px of its height.
+    function shownHeight(index) {
+        if (index < 0) return 0
+        view.forceLayout()
+        const top = Math.floor(index / columns) * view.cellHeight - (view.contentY - view.originY)
+        return Math.max(0, Math.min(top + tileHeight, view.height) - Math.max(top, 0))
     }
     // The first and last row index in view, for the order in which thumbnails are made.
     function visibleRange() {
@@ -86,7 +98,11 @@ Item {
         return false
     }
 
-    onColumnsChanged: Qt.callLater(show, currentIndex)
+    // Runs later, so the selection may have moved on. A change before there were rows must not undo a scroll since then.
+    function showCurrent(indexBefore) { if (indexBefore >= 0) show(currentIndex) }
+    onColumnsChanged: Qt.callLater(showCurrent, currentIndex)
+    onLowChanged: Qt.callLater(showCurrent, currentIndex)
+    onLowHeightChanged: if (low) Qt.callLater(showCurrent, currentIndex)
 
     GridView {
         id: view
@@ -142,6 +158,7 @@ Item {
             objectName: "tile-" + index
             width: root.tileWidth
             height: root.tileHeight
+            caption: root.caption
             current: index === root.currentIndex
             focused: view.activeFocus
             favorite: root.favorites[path] === true

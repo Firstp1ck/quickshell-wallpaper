@@ -1,0 +1,287 @@
+Subject: Add an exact connector mode for quickshell-wallpaper
+
+Upstream: https://github.com/Nomadcxx/gSlapper
+Base: v1.6.0, commit 42cbc83f66aa49f6709e74e241606cb900ef0e9d
+License: GPL-3.0-only, same as gSlapper
+
+gSlapper matches outputs by substring, so eDP-1 also selects DP-1, even when
+DP-1 is connected later. --qsw-exact compares the connector name only, uses one
+output for one lifetime and exits when that output or its layer goes away.
+Exact mode reads no mpvpaper watch lists and saves no state.
+--qsw-capabilities prints a versioned marker so a caller can tell this build
+from an unpatched player. Upstream matching stays the same without the flag.
+
+--- a/inc/cli_options.h
++++ b/inc/cli_options.h
+@@ -29,6 +29,7 @@
+     {"cache-size", required_argument, NULL, 1003},              \
+     {"transition-angle", required_argument, NULL, 1004},        \
+     {"transition-pos", required_argument, NULL, 1005},          \
++    {"qsw-exact", no_argument, NULL, 1006},                     \
+     {0, 0, 0, 0}
+
+ #endif // CLI_OPTIONS_H
+--- a/meson.build
++++ b/meson.build
+@@ -12,8 +12,8 @@
+ gst_gl_dep=dependency('gstreamer-gl-1.0')
+ threads=dependency('threads')
+
+-# Optional systemd support
+-systemd_dep = dependency('libsystemd', required: false)
++# gslapper-qsw: readiness notifications are part of the contract, so libsystemd is required
++systemd_dep = dependency('libsystemd')
+ if systemd_dep.found()
+   add_project_arguments('-DHAVE_SYSTEMD', language: 'c')
+   message('Systemd support enabled')
+--- a/src/main.c
++++ b/src/main.c
+@@ -61,6 +61,10 @@
+     struct wl_list outputs; // struct display_output::link
+     char *monitor; // User selected output
+     int surface_layer;
++
++    bool qsw_exact; // --qsw-exact: one exact connector, for one output lifetime
++    struct display_output *qsw_output; // Set once, never replaced or freed before exit
++    bool qsw_output_lost;
+ };
+
+ struct display_output {
+@@ -1165,6 +1169,10 @@
+ }
+
+ static void render(struct display_output *output) {
++    // A lost exact-mode output can still have events queued in the batch that removed it
++    if (output->state->qsw_output_lost)
++        return;
++
+     // If using waylandsink, we don't need EGL rendering - waylandsink handles it
+     if (using_waylandsink) {
+         // Just schedule the next frame callback
+@@ -3502,10 +3510,22 @@
+     free(output);
+ }
+
++// CHANGED 2026-12-28 - Keep the exact-mode output until exit - Problem: freeing it here would let a replugged connector be
++// bound again, and would leave its pending frame callback pointing at freed memory
++static void release_display_output(struct display_output *output) {
++    if (output->state->qsw_output == output)
++        output->state->qsw_output_lost = true;
++    else
++        destroy_display_output(output);
++}
++
+ static void layer_surface_configure(void *data, struct zwlr_layer_surface_v1 *surface, uint32_t serial, uint32_t width,
+         uint32_t height) {
+
+     struct display_output *output = data;
++    if (output->state->qsw_output_lost)
++        return;
++
+     output->width = width;
+     output->height = height;
+     zwlr_layer_surface_v1_ack_configure(surface, serial);
+@@ -3517,7 +3537,7 @@
+         output->egl_surface = eglCreatePlatformWindowSurface(egl_display, egl_config, output->egl_window, NULL);
+         if (!output->egl_surface) {
+             cflp_error("Failed to create EGL surface for %s", output->name);
+-            destroy_display_output(output);
++            release_display_output(output);
+             return;
+         }
+
+@@ -3548,7 +3568,7 @@
+     struct display_output *output = data;
+     if (VERBOSE)
+         cflp_info("Destroying output %s (%s)", output->name, output->identifier);
+-    destroy_display_output(output);
++    release_display_output(output);
+ }
+
+ static const struct zwlr_layer_surface_v1_listener layer_surface_listener = {
+@@ -3592,11 +3612,34 @@
+     // NOP
+ }
+
++static void qsw_output_done(struct display_output *output) {
++    struct wl_state *state = output->state;
++
++    // The compositor repeats done after mode, scale or description changes
++    if (state->qsw_output == output)
++        return;
++
++    if (state->qsw_output || !output_matches_connector(state->monitor, output->name)) {
++        destroy_display_output(output);
++        return;
++    }
++
++    state->qsw_output = output;
++    if (VERBOSE)
++        cflp_info("Output %s selected", output->name);
++    create_layer_surface(output);
++}
++
+ static void output_done(void *data, struct wl_output *wl_output) {
+     (void)wl_output;
+
+     struct display_output *output = data;
+
++    if (output->state->qsw_exact) {
++        qsw_output_done(output);
++        return;
++    }
++
+     bool name_ok = output_matches_monitor(output->state->monitor, output->name, output->identifier);
+     const char *output_name = output->name ? output->name : "(unknown)";
+     const char *output_identifier = output->identifier ? output->identifier : "(unknown)";
+@@ -3650,6 +3693,10 @@
+     if (strcmp(interface, wl_compositor_interface.name) == 0) {
+         state->compositor = wl_registry_bind(registry, name, &wl_compositor_interface, 4);
+     } else if (strcmp(interface, wl_output_interface.name) == 0) {
++        // Exact mode ignores every later output, and outputs too old to report a name
++        if (state->qsw_exact && (state->qsw_output || version < WL_OUTPUT_NAME_SINCE_VERSION))
++            return;
++
+         struct display_output *output = calloc(1, sizeof(struct display_output));
+         output->scale = 1; // Default to no scaling
+         output->state = state;
+@@ -3673,7 +3720,7 @@
+     wl_list_for_each_safe(output, tmp, &state->outputs, link) {
+         if (output->wl_name == name) {
+             cflp_info("Destroying output %s (%s)", output->name, output->identifier);
+-            destroy_display_output(output);
++            release_display_output(output);
+             break;
+         }
+     }
+@@ -3734,6 +3781,10 @@
+ }
+
+ static void set_watch_lists() {
++    // Exact mode reads no mpvpaper files. The stop list would also hand over to gslapper-holder
++    if (global_state->qsw_exact)
++        return;
++
+     const char *home_dir = getenv("HOME");
+
+     char *pause_path = NULL;
+@@ -3795,6 +3846,8 @@
+         "--state-file PATH              Use a custom state file path\n"
+         "--no-save-state                Disable automatic state saving on exit\n"
+         "--cache-size MB                 Image cache size in MB (default: 256, 0 to disable)\n"
++        "--qsw-exact                    Use only the output whose connector name equals <output>, exit when it goes away\n"
++        "--qsw-capabilities             Print the exact-mode version and quit (must be the only argument)\n"
+         "\n"
+         "Scaling modes (use with -o):\n"
+         "  fill        Fill screen maintaining aspect ratio, crop excess (default for images)\n"
+@@ -3818,6 +3871,7 @@
+             case 'd':
+                 SHOW_OUTPUTS = true;
+                 state->monitor = "";
++                state->qsw_exact = false; // Listing covers every output, in either argument order
+                 return;
+             case 'v':
+                 VERBOSE += 1;
+@@ -3954,6 +4008,9 @@
+                     }
+                 }
+                 break;
++            case 1006: // --qsw-exact
++                state->qsw_exact = true;
++                break;
+         }
+     }
+
+@@ -3962,6 +4019,19 @@
+
+     int remaining_args = argc - optind;
+
++    if (state->qsw_exact) {
++        // Restore can replace the selector, and auto-stop hands over to gslapper-holder, which matches substrings
++        if (restore_flag || save_state_flag || halt_info.auto_stop || halt_info.save_info) {
++            cflp_error("--qsw-exact cannot be used with --restore, --save-state or --auto-stop");
++            exit(EXIT_FAILURE);
++        }
++        if (remaining_args != 2 || !is_connector_selector(argv[optind])) {
++            cflp_error("--qsw-exact needs one connector name, such as DP-1, and one file. Wildcards are not allowed");
++            exit(EXIT_FAILURE);
++        }
++        save_state_on_exit = false; // The caller owns the assignment, so leave gSlapper's saved state alone
++    }
++
+     if (restore_flag) {
+         if (remaining_args > 2) {
+             cflp_error("Too many args passed. Restore accepts optional output and optional fallback wallpaper");
+@@ -3996,8 +4066,20 @@
+     }
+ }
+
++// CHANGED 2026-12-28 - Exit once the exact-mode output is gone - Problem: the player kept running without an output
++static void process_qsw_output_loss(struct wl_state *state) {
++    if (!state->qsw_output_lost)
++        return;
++    cflp_error("Output %s is gone, exiting", state->monitor);
++    exit_slapper(EXIT_FAILURE);
++}
++
+ // Main function
+ int main(int argc, char **argv) {
++    // Answer before any process check or Wayland connection
++    if (argc == 2 && strcmp(argv[1], "--qsw-capabilities") == 0)
++        return puts("qsw-exact-v1") == EOF || fflush(stdout) == EOF ? EXIT_FAILURE : EXIT_SUCCESS;
++
+ #ifdef __GLIBC__
+     // Initialize mtrace for memory leak detection
+     mtrace();
+@@ -4155,6 +4237,11 @@
+     wl_display_roundtrip(state.display);
+     if (SHOW_OUTPUTS)
+         exit(EXIT_SUCCESS);
++    if (state.qsw_exact && !state.qsw_output) {
++        cflp_error("Output %s is not connected", state.monitor);
++        exit_slapper(EXIT_FAILURE);
++    }
++    process_qsw_output_loss(&state);
+     if (wl_list_empty(&state.outputs)) {
+         cflp_error(":/ sorry about this but we can't seem to find any output.");
+         return EXIT_FAILURE;
+@@ -4214,6 +4301,7 @@
+         // During transitions, frame callbacks will fire here and trigger render() via frame_handle_done()
+         if (wl_display_dispatch_pending(state.display) == -1)
+             break;
++        process_qsw_output_loss(&state);
+
+         if (halt_info.stop_render_loop) {
+             halt_info.stop_render_loop = 0;
+--- a/src/output_metadata.c
++++ b/src/output_metadata.c
+@@ -1,5 +1,6 @@
+ #include <stdlib.h>
+ #include <string.h>
++#include <strings.h>
+
+ #include <stdbool.h>
+
+@@ -31,3 +32,12 @@
+     return strcmp(monitor, "*") == 0 || strcmp(monitor, "ALL") == 0 ||
+             strcmp(monitor, "All") == 0 || strcmp(monitor, "all") == 0;
+ }
++
++// CHANGED 2026-12-28 - Exact connector matching for --qsw-exact - Problem: substring matching lets eDP-1 also select DP-1
++bool is_connector_selector(const char *selector) {
++    return selector && selector[0] && !strchr(selector, '*') && strcasecmp(selector, "all") != 0;
++}
++
++bool output_matches_connector(const char *connector, const char *name) {
++    return is_connector_selector(connector) && name && strcmp(connector, name) == 0;
++}
+--- a/src/output_metadata.h
++++ b/src/output_metadata.h
+@@ -5,5 +5,7 @@
+
+ char *output_identifier_from_description(const char *description);
+ bool output_matches_monitor(const char *monitor, const char *name, const char *identifier);
++bool is_connector_selector(const char *selector);
++bool output_matches_connector(const char *connector, const char *name);
+
+ #endif

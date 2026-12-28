@@ -29,6 +29,13 @@
     "DP-1": "/home/user/Pictures/Wallpapers/forest.jpg",
     "DP-2": "/home/user/Pictures/Wallpapers/city lights.png"
   },
+  "animations": {},
+  "motion": {
+    "available": true,
+    "error": "",
+    "video_error": ""
+  },
+  "motion_timeout_ms": 63500,
   "prefs": {
     "folder": "/home/user/Pictures/Wallpapers",
     "recent_folders": [

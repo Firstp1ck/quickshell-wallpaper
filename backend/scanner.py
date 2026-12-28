@@ -5,12 +5,29 @@ from __future__ import annotations
 import os
 import stat
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from urllib.parse import quote
 
-from backend.image_header import parse_exif_orientation
-from backend.raster import read_header
+from backend.image_header import parse_exif_orientation, read_gif_header
+from backend.media import (
+    CORRUPT,
+    GIF,
+    MOTION_EXTENSIONS,
+    READY,
+    SQUARE_PIXELS,
+    STILL,
+    UNAVAILABLE,
+    FileChangedError,
+    FileKey,
+    MediaCache,
+    MediaInfo,
+    check_unchanged,
+    file_key,
+    media_kind,
+)
+from backend.raster import WallpaperValidationError, check_pixel_cap, open_regular, read_header
 
+# Stills only: callers such as the random command must not pick motion by accident.
 EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 CHUNK_SIZE = 50
 ULTRAWIDE_ASPECT = 2.1
@@ -32,7 +49,7 @@ class FoundFile:
 
 @dataclass(frozen=True)
 class WallpaperItem:
-    """One scan row; the fields are the ``scan_chunk`` item contract."""
+    """One scan row; to_dict() is the ``scan_chunk`` item contract."""
 
     path: str
     display_name: str
@@ -45,9 +62,20 @@ class WallpaperItem:
     orientation: str
     corrupt: bool
     thumb_url: str = ""
+    media_kind: str = STILL
+    metadata_state: str = READY
+    media_error: str = ""
+    duration_ms: int = 0
+    rotation: int = 0
+    mirrored: bool = False
+    sample_aspect: str = SQUARE_PIXELS
+    # Identifies the listed GIF or video for the jobs that follow; not part of the row.
+    source_key: FileKey | None = field(default=None, repr=False)
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        row = asdict(self)
+        del row["source_key"]
+        return row
 
 
 @dataclass
@@ -101,13 +129,18 @@ def find_files(
     subfolders: bool,
     is_cancelled: Callable[[], bool] = lambda: False,
     summary: ScanSummary | None = None,
+    include_motion: bool = False,
 ) -> Iterator[FoundFile]:
     """Yield each supported file once, in a deterministic sorted order.
+
+    GIFs and videos are only listed with ``include_motion``, also when a link
+    gives them the name of a still.
 
     Directory symlinks are followed. A directory is entered once per device and
     inode, and a file reachable under several names keeps its first one.
     """
     summary = summary if summary is not None else ScanSummary()
+    extensions = EXTENSIONS + MOTION_EXTENSIONS if include_motion else EXTENSIONS
     seen_dirs: set[tuple[int, int]] = set()
     seen_files: set[str] = set()
     pending = [folder]
@@ -136,10 +169,12 @@ def find_files(
                 if entry.is_dir():
                     children.append(entry.path)
                     continue
-                if not entry.name.lower().endswith(EXTENSIONS) or not entry.is_file():
+                if not entry.name.lower().endswith(extensions) or not entry.is_file():
                     continue
                 canonical = os.path.realpath(entry.path)
             except OSError:
+                continue
+            if not include_motion and media_kind(canonical) != STILL:
                 continue
             if canonical in seen_files:
                 summary.duplicates += 1
@@ -157,12 +192,18 @@ def scan_folder(
     is_cancelled: Callable[[], bool] = lambda: False,
     chunk_size: int = CHUNK_SIZE,
     metadata_cache: dict[tuple[str, int, int, int, int, int], tuple[int, int, bool]] | None = None,
+    include_motion: bool = False,
+    media_cache: MediaCache | None = None,
 ) -> ScanSummary | None:
-    """Scan ``folder`` and emit item batches. Returns None when cancelled."""
+    """Scan ``folder`` and emit item batches. Returns None when cancelled.
+
+    Videos are not probed here. Without a result in ``media_cache`` their items
+    are ``pending``.
+    """
     summary = ScanSummary()
     chunk: list[WallpaperItem] = []
-    for found in find_files(folder, subfolders, is_cancelled, summary):
-        item = read_item(found, folder, metadata_cache=metadata_cache)
+    for found in find_files(folder, subfolders, is_cancelled, summary, include_motion):
+        item = read_item(found, folder, metadata_cache, media_cache)
         if item is None:
             continue
         summary.total += 1
@@ -182,6 +223,7 @@ def read_item(
     found: FoundFile,
     folder: str,
     metadata_cache: dict[tuple[str, int, int, int, int, int], tuple[int, int, bool]] | None = None,
+    media_cache: MediaCache | None = None,
 ) -> WallpaperItem | None:
     """Read one file's metadata; None if it vanished since it was listed."""
     try:
@@ -190,14 +232,19 @@ def read_item(
         return None
     if not stat.S_ISREG(info.st_mode):
         return None
-    cache_key = (
-        found.path,
-        info.st_dev,
-        info.st_ino,
-        info.st_mtime_ns,
-        info.st_ctime_ns,
-        info.st_size,
-    )
+    cache_key = file_key(found.path, info)
+    kind = media_kind(found.path)
+    if kind != STILL:
+        return WallpaperItem(
+            path=found.path,
+            display_name=os.path.basename(found.discovered_path),
+            rel_path=os.path.relpath(found.discovered_path, folder),
+            size_bytes=info.st_size,
+            mtime_ns=info.st_mtime_ns,
+            media_kind=kind,
+            source_key=cache_key,
+            **media_fields(_known_media(found.path, kind, cache_key, media_cache)),
+        )
     cached = metadata_cache.get(cache_key) if metadata_cache is not None else None
     if cached is not None:
         width, height, corrupt = cached
@@ -224,7 +271,57 @@ def read_item(
         aspect=aspect,
         orientation=classify_orientation(aspect),
         corrupt=corrupt,
+        metadata_state=CORRUPT if corrupt else READY,
     )
+
+
+def _known_media(
+    path: str, kind: str, cache_key: FileKey, media_cache: MediaCache | None
+) -> MediaInfo:
+    """Return what is known without starting a process."""
+    known = media_cache.get(cache_key) if media_cache is not None else None
+    if known is not None:
+        return known
+    if kind != GIF:
+        return MediaInfo()
+    try:
+        with open_regular(path) as stream:
+            width, height, sample_aspect = read_gif_header(stream)
+        try:
+            check_pixel_cap(width, height)
+            too_large = ""
+        except WallpaperValidationError as error:
+            too_large = str(error)
+        known = MediaInfo(READY, width, height, sample_aspect=sample_aspect, error=too_large)
+    except OSError as error:
+        return MediaInfo(UNAVAILABLE, error=f"Cannot open the GIF: {error.strerror}")
+    except ValueError as error:
+        known = MediaInfo(CORRUPT, error=f"Cannot read the GIF: {error}")
+    try:
+        check_unchanged(cache_key)
+    except FileChangedError as error:
+        return MediaInfo(UNAVAILABLE, error=str(error))
+    if media_cache is not None:
+        media_cache.put(cache_key, known)
+    return known
+
+
+def media_fields(info: MediaInfo) -> dict:
+    """Return the item fields that ``media_ready`` delivers later for a pending video."""
+    aspect = round(info.width / info.height, 4) if info.height else 0.0
+    return {
+        "width": info.width,
+        "height": info.height,
+        "aspect": aspect,
+        "orientation": classify_orientation(aspect),
+        "corrupt": info.state == CORRUPT,
+        "metadata_state": info.state,
+        "media_error": info.error,
+        "duration_ms": info.duration_ms,
+        "rotation": info.rotation,
+        "mirrored": info.mirrored,
+        "sample_aspect": info.sample_aspect,
+    }
 
 
 def classify_orientation(aspect: float) -> str:

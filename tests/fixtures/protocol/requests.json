@@ -19,7 +19,8 @@
     "cmd": "scan",
     "generation": 3,
     "folder": "/home/user/Pictures/Wallpapers",
-    "subfolders": true
+    "subfolders": true,
+    "include_motion": true
   },
   {
     "cmd": "prioritize",
@@ -54,6 +55,11 @@
       "/home/user/Pictures/Wallpapers/city lights.png"
     ],
     "fit_mode": "contain"
+  },
+  {
+    "cmd": "stop_animation",
+    "request_id": "stop-1",
+    "target": "all"
   },
   {
     "cmd": "undo",

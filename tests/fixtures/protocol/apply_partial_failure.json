@@ -30,6 +30,7 @@
     "DP-1": "/home/user/Pictures/Wallpapers/größe #1.webp",
     "DP-2": "/home/user/Pictures/Wallpapers/city lights.png"
   },
+  "animations": {},
   "undo_depth": 2,
   "error": "DP-2: hyprctl timed out after 1.5s",
   "chosen_path": "/home/user/Pictures/Wallpapers/größe #1.webp"

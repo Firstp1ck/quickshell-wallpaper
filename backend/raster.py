@@ -2,20 +2,24 @@
 
 ``python3 -m backend.raster`` is that decoder process. It reads one JSON path
 per line and answers each with ``{"size": [w, h]}`` or ``{"error": text}``.
+With ``--gif <path>`` it checks that one GIF instead and exits.
 """
 
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import select
+import stat
 import subprocess
 import sys
 import time
 from collections.abc import Iterator
+from typing import BinaryIO
 
-from backend.image_header import ImageHeader, read_image_header
+from backend.image_header import ImageHeader, read_gif_header, read_image_header
 
 MAX_PIXELS = 100_000_000
 RASTER_FORMATS = ("PNG", "JPEG", "WEBP", "BMP")
@@ -54,6 +58,19 @@ def check_pixel_cap(width: int, height: int) -> None:
         )
 
 
+def open_regular(path: str) -> BinaryIO:
+    """Open a regular file for reading; raises OSError for anything else.
+
+    A plain open() waits for a writer when a FIFO has taken the file's place,
+    out of reach of any timeout.
+    """
+    stream = open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK))
+    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        stream.close()
+        raise OSError(errno.EINVAL, "Not a regular file", path)
+    return stream
+
+
 @contextlib.contextmanager
 def open_raster(path: str) -> Iterator[object]:
     """Open a supported image that is within the pixel cap, without decoding it.
@@ -62,7 +79,7 @@ def open_raster(path: str) -> Iterator[object]:
     decoders that hyprpaper has no counterpart for, such as EPS.
     """
     Image = _pillow_image()
-    with open(path, "rb") as stream:
+    with open_regular(path) as stream:
         header = read_image_header(stream)
         if header:
             check_pixel_cap(header.width, header.height)
@@ -71,9 +88,22 @@ def open_raster(path: str) -> Iterator[object]:
             yield image
 
 
+@contextlib.contextmanager
+def open_gif(path: str) -> Iterator[object]:
+    """Open a GIF at its first frame, within the pixel cap and without decoding it."""
+    Image = _pillow_image()
+    with open_regular(path) as stream:
+        check_pixel_cap(*read_gif_header(stream)[:2])
+        stream.seek(0)
+        with Image.open(stream, formats=("GIF",)) as image:
+            # A frame may reach beyond the size in the header.
+            check_pixel_cap(*image.size)
+            yield image
+
+
 def read_header(path: str) -> ImageHeader:
     """Return the header of an image of any size, without decoding it."""
-    with open(path, "rb") as stream:
+    with open_regular(path) as stream:
         header = read_image_header(stream)
         if header:
             return header
@@ -95,6 +125,30 @@ def validate_raster_image(canonical_path: str) -> tuple[int, int]:
     except Exception as error:
         name = os.path.basename(canonical_path)
         raise WallpaperValidationError(f"Cannot decode image {name}: {error}") from error
+
+
+def validate_gif(canonical_path: str) -> dict:
+    """Decode the first frame and, if there is one, the second.
+
+    Later frames are not decoded. Raises WallpaperValidationError.
+    """
+    try:
+        with open_regular(canonical_path) as stream:
+            sample_aspect = read_gif_header(stream)[2]
+        with open_gif(canonical_path) as image:
+            size = image.size
+            image.load()
+            animated = image.is_animated
+            if animated:
+                image.seek(1)
+                check_pixel_cap(*image.size)
+                image.load()
+            return {"size": size, "animated": animated, "sample_aspect": sample_aspect}
+    except WallpaperValidationError:
+        raise
+    except Exception as error:
+        name = os.path.basename(canonical_path)
+        raise WallpaperValidationError(f"Cannot decode GIF {name}: {error}") from error
 
 
 class RasterDecoder:
@@ -181,5 +235,16 @@ def _serve() -> None:
             return
 
 
+def _check_gif(path: str) -> None:
+    try:
+        answer = validate_gif(path)
+    except WallpaperValidationError as error:
+        answer = {"error": str(error)[:MAX_ERROR_CHARS]}
+    print(json.dumps(answer))
+
+
 if __name__ == "__main__":
-    _serve()
+    if len(sys.argv) == 3 and sys.argv[1] == "--gif":
+        _check_gif(sys.argv[2])
+    else:
+        _serve()

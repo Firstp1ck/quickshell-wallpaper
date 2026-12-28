@@ -20,5 +20,6 @@ def test_fixtures_cover_every_event():
     events = [e for c in contents for e in (c if isinstance(c, list) else [c])]
     assert {e["event"] for e in events} == {
         "ready", "state", "scan_start", "scan_chunk", "scan_done", "scan_error", "thumb_ready",
+        "media_ready",
         "apply_result", "prefs_updated", "theme", "error",
     }

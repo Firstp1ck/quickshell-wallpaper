@@ -9,10 +9,13 @@ Item {
     property var item: null
     property var monitor: null // that the fit hint compares with
     property string monitors // that show the item
+    property string problem // why the item cannot be applied, for a GIF or video
+    property bool canStop: false
     property bool applying: false
     property bool canUndo: false
     signal applyRequested()
     signal undoRequested()
+    signal stopRequested()
     implicitHeight: 40
 
     RowLayout {
@@ -29,14 +32,25 @@ Item {
                 font.bold: true
                 elide: Text.ElideMiddle
             }
-            LabelText {
+            ElidedText {
                 objectName: "inspectorDetails"
                 theme: bar.theme
                 width: parent.width
-                text: Grid.describe(bar.item, bar.monitor) + (bar.monitors ? " · Active on " + bar.monitors : "")
-                color: bar.item?.corrupt ? bar.theme.error : bar.theme.muted
-                font.pixelSize: bar.theme.small
+                text: [bar.problem, Grid.describe(bar.item, bar.monitor), bar.monitors ? "Active on " + bar.monitors : ""]
+                    .filter(Boolean).join(" · ")
+                color: bar.item?.corrupt ? bar.theme.error
+                    : bar.problem && bar.item?.metadata_state !== "pending" ? bar.theme.warning : bar.theme.muted
             }
+        }
+        ActionButton {
+            objectName: "stopAnimation"
+            theme: bar.theme
+            visible: bar.canStop
+            enabled: bar.canStop // an invisible button would keep the keyboard
+            text: bar.width < 480 ? "Stop" : "Stop animation"
+            hint: "Stop the animation and show the still behind it"
+            outlined: true
+            onClicked: bar.stopRequested()
         }
         ActionButton {
             objectName: "undo"
@@ -55,7 +69,7 @@ Item {
             Layout.preferredWidth: 104
             outlined: true
             selected: true
-            enabled: bar.item !== null && !bar.item.corrupt
+            enabled: bar.item !== null && !bar.item.corrupt && !bar.problem
             onClicked: bar.applyRequested()
         }
     }

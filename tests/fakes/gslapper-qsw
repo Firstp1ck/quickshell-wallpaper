@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Fake renderer for tests. It keeps the process, socket and signal behavior of gslapper-qsw.
+
+It connects to the fake compositor of tests/python/test_motion_supervisor.py in place of
+Wayland. As with a real surface, its layer exists while that connection is open.
+
+A word in the name of the media file selects a failure:
+
+    late          reports readiness only after 1.5 s
+    never         never reports readiness
+    crash         logs an error and exits while it starts
+    image         reports that it shows a still picture
+    paused        reports that it does not play
+    otherfile     reports another path
+    unmapped      never shows a layer
+    background    uses the wrong layer level
+    everywhere    also appears on every other monitor
+    stubborn      ignores SIGTERM
+    chatty        writes more output than a pipe holds
+
+Every launch is appended to FAKE_QSW_LOG as one JSON object.
+"""
+
+import json
+import os
+import re
+import signal
+import socket
+import sys
+import threading
+
+OPTIONS = [
+    "--qsw-exact", "--systemd", "--no-save-state", "-r", "30", "-l", "bottom", "-o",
+]  # fmt: skip
+
+
+def main():
+    if sys.argv[1:] == ["--qsw-capabilities"]:
+        print(os.environ.get("FAKE_QSW_CAPABILITY", "qsw-exact-v1"))
+        return 0
+    arguments = sys.argv[1:]
+    if len(arguments) != 13 or arguments[:8] != OPTIONS or arguments[9] != "-I":
+        print("[-] unexpected arguments", arguments)
+        return 98
+    ipc_path, monitor, uri = arguments[10:]
+    name = uri.rpartition("/")[2]
+
+    def has(word):
+        return re.search(rf"\b{word}\b", name) is not None
+
+    with open(os.environ["FAKE_QSW_LOG"], "a", encoding="utf-8") as log:
+        entry = {
+            "pid": os.getpid(),
+            "ppid": os.getppid(),
+            "args": arguments,
+            "env": dict(os.environ),
+            "fds": sorted(int(fd) for fd in os.listdir("/proc/self/fd")),
+        }
+        log.write(json.dumps(entry) + "\n")
+
+    done = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: has("stubborn") or done.set())
+    if has("chatty"):
+        sys.stdout.write("noise\n" * 100_000)
+        sys.stdout.flush()
+    if has("crash"):
+        print("\x1b[1;31m[-] Pipeline failed to preroll\x1b[0m\n[*] Image cache shutdown", flush=True)
+        return 1
+
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(ipc_path)
+    server.listen(5)
+    threading.Thread(target=answer_queries, args=(server, uri, has), daemon=True).start()
+
+    wayland = socket.socket(socket.AF_UNIX)
+    wayland.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"]))
+    request = {
+        "monitor": monitor,
+        "level": "0" if has("background") else "1",
+        "everywhere": has("everywhere"),
+        "mapped": not has("unmapped"),
+    }
+    wayland.sendall(json.dumps(request).encode() + b"\n")
+    wayland.settimeout(0.02)
+
+    if has("late"):
+        done.wait(1.5)
+    if not has("never") and not done.is_set():
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
+            notify.connect(os.environ["NOTIFY_SOCKET"])
+            notify.send(b"READY=1\nSTATUS=Wallpapers loaded and playing")
+
+    status = 0
+    while not done.is_set():
+        try:
+            if not wayland.recv(1):
+                print(f"[-] Output {monitor} is gone, exiting", flush=True)
+                status = 1
+                break
+        except TimeoutError:
+            pass
+    os.unlink(ipc_path)
+    return status
+
+
+def answer_queries(server, uri, has):
+    state = "paused" if has("paused") else "playing"
+    mode = "image" if has("image") else "video"
+    path = "file:///other.mp4" if has("otherfile") else uri
+    while True:
+        client, _ = server.accept()
+        with client:
+            if client.recv(4096) == b"query\n":
+                # The real one formats into 512 bytes, too.
+                client.sendall(f"STATUS: {state} {mode} {path}\n".encode()[:511])
+
+
+sys.exit(main())
