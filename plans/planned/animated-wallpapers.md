@@ -1,6 +1,6 @@
 # Animated wallpapers in Quickshell Wallpaper
 
-**Status** · Pending a new council review and isolated renderer trials.
+**Status** · Council approved the design. The exact-match build and isolated trials come first.
 
 ## Goal
 
@@ -84,7 +84,7 @@ All items target `feat/gslapper-wallpapers`. Record each result and any remainin
 
 | Item | Owner | Evidence required | State |
 | --- | --- | --- | --- |
-| 1. Confirm scope and review design | Council | Three decisions and edge-case dispositions | Pending |
+| 1. Confirm scope and review design | Council | Round 2 unanimous at 632ac70 | Approved |
 | 2. Build and verify renderer, outputs, paths, audio, fits and ownership (§0) | Renderer worker and orchestrator | Isolated fixture results, layers, pixels, failure and cleanup logs | Pending |
 | 3. Check resource use (§0) | Orchestrator | Short two-output stress results and cleanup counts | Pending |
 | 4. Share state and supervise gSlapper (§1–2) | Backend worker | Still regressions, concurrency, bounded lifecycle, disconnect and crash tests | Pending |
@@ -101,7 +101,13 @@ All three requested revisions. Astra (8/10) and Opus (7/10) identified the two-U
 
 Keep the complete query check because listactive alone omits playback mode. Defer persistent metadata caching until mixed-library measurements show a warm-start problem. Measure two-output replacement latency and memory before raising concurrency.
 
+## Council round 2
+
+Astra (9/10), Opus (8.5/10) and Neon (9/10) agreed to proceed. Check both layer closure and output removal, repeated output events and unplug during preroll. Probe capabilities before any process warnings. Spawn children from a long-lived supervisor thread and keep processing topology events during startup. Keep the upstream cleanup sequence unless the short stress tests demonstrate a deadline problem. Defer speculative optimizations until measured.
+
 ## Isolated renderer observations
+
+Stock 1.6.0 reproduced the docking bug in a disposable session. After starting on eDP-1 and adding DP-1, the same player PID appeared on both outputs and both captures showed the test video. Repeat this control with the exact-match build.
 
 A local build of 1.6.0 with libsystemd and gst-libav 1.28.10 ran inside Hyprland 0.57.2 nested under virtual KWin. With hyprpaper 0.8.5 at level 0, two gSlapper children at level 1 displayed a generated GIF and MP4 on separate outputs. Three captures per output showed advancing test patterns. Both children sent READY=1 to separate private notification sockets. IPC returned the exact escaped URIs for spaces, # and %. At 400 ms after SIGTERM the last frame could still be visible. In a repeat run both children exited in about 600 ms, both layers disappeared and captures showed the green still again. This covers only part of §0.
 
