@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import stat
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from urllib.parse import quote
 
 from backend.image_header import parse_exif_orientation, read_gif_header
@@ -17,13 +17,15 @@ from backend.media import (
     SQUARE_PIXELS,
     STILL,
     UNAVAILABLE,
+    FileChangedError,
     FileKey,
     MediaCache,
     MediaInfo,
+    check_unchanged,
     file_key,
     media_kind,
 )
-from backend.raster import read_header
+from backend.raster import WallpaperValidationError, check_pixel_cap, open_regular, read_header
 
 # Stills only: callers such as the random command must not pick motion by accident.
 EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
@@ -47,7 +49,7 @@ class FoundFile:
 
 @dataclass(frozen=True)
 class WallpaperItem:
-    """One scan row; the fields are the ``scan_chunk`` item contract."""
+    """One scan row; to_dict() is the ``scan_chunk`` item contract."""
 
     path: str
     display_name: str
@@ -67,9 +69,13 @@ class WallpaperItem:
     rotation: int = 0
     mirrored: bool = False
     sample_aspect: str = SQUARE_PIXELS
+    # Identifies the listed GIF or video for the jobs that follow; not part of the row.
+    source_key: FileKey | None = field(default=None, repr=False)
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        row = asdict(self)
+        del row["source_key"]
+        return row
 
 
 @dataclass
@@ -127,7 +133,8 @@ def find_files(
 ) -> Iterator[FoundFile]:
     """Yield each supported file once, in a deterministic sorted order.
 
-    GIFs and videos are only listed with ``include_motion``.
+    GIFs and videos are only listed with ``include_motion``, also when a link
+    gives them the name of a still.
 
     Directory symlinks are followed. A directory is entered once per device and
     inode, and a file reachable under several names keeps its first one.
@@ -166,6 +173,8 @@ def find_files(
                     continue
                 canonical = os.path.realpath(entry.path)
             except OSError:
+                continue
+            if not include_motion and media_kind(canonical) != STILL:
                 continue
             if canonical in seen_files:
                 summary.duplicates += 1
@@ -233,6 +242,7 @@ def read_item(
             size_bytes=info.st_size,
             mtime_ns=info.st_mtime_ns,
             media_kind=kind,
+            source_key=cache_key,
             **media_fields(_known_media(found.path, kind, cache_key, media_cache)),
         )
     cached = metadata_cache.get(cache_key) if metadata_cache is not None else None
@@ -275,13 +285,22 @@ def _known_media(
     if kind != GIF:
         return MediaInfo()
     try:
-        with open(path, "rb") as stream:
+        with open_regular(path) as stream:
             width, height, sample_aspect = read_gif_header(stream)
-        known = MediaInfo(READY, width, height, sample_aspect=sample_aspect)
+        try:
+            check_pixel_cap(width, height)
+            too_large = ""
+        except WallpaperValidationError as error:
+            too_large = str(error)
+        known = MediaInfo(READY, width, height, sample_aspect=sample_aspect, error=too_large)
     except OSError as error:
         return MediaInfo(UNAVAILABLE, error=f"Cannot open the GIF: {error.strerror}")
     except ValueError as error:
         known = MediaInfo(CORRUPT, error=f"Cannot read the GIF: {error}")
+    try:
+        check_unchanged(cache_key)
+    except FileChangedError as error:
+        return MediaInfo(UNAVAILABLE, error=str(error))
     if media_cache is not None:
         media_cache.put(cache_key, known)
     return known

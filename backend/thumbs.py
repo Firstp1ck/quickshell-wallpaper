@@ -1,7 +1,7 @@
 """On-disk thumbnail cache and short-lived thumbnail worker process.
 
 Running ``python3 -B -u -m backend.thumbs --worker <cache_dir>`` serves
-newline-delimited JSON requests ``{"path", "mtime_ns", "size_bytes", "kind"}`` and
+newline-delimited JSON requests ``{"path", "mtime_ns", "size_bytes", "kind", "source_key"}`` and
 answers ``{"thumb", "error"}`` until stdin closes, letting the parent helper
 keep Pillow's decode heap outside its long-lived process.
 """
@@ -18,10 +18,10 @@ import time
 from collections.abc import Callable
 from typing import BinaryIO
 
-from backend.media import GIF, STILL
+from backend.media import GIF, STILL, FileKey, check_unchanged
 
 THUMB_VERSION = 1
-POSTER_VERSION = 1
+POSTER_VERSION = 2
 THUMB_SIZE = (480, 270)
 JPEG_QUALITY = 82
 BACKGROUND = (17, 17, 27)
@@ -44,16 +44,29 @@ class ThumbnailCache:
         self.directory = directory or default_cache_dir()
         self.max_bytes = max_bytes
 
-    def filename_for(
-        self, canonical_path: str, mtime_ns: int, size: int, kind: str = STILL
-    ) -> str:
+    def filename_for(self, canonical_path: str, mtime_ns: int, size: int) -> str:
+        """Return the name of a still's thumbnail."""
         width, height = THUMB_SIZE
-        version = f"v{THUMB_VERSION}" if kind == STILL else f"{kind}-v{POSTER_VERSION}"
-        key = f"{version}|{canonical_path}|{mtime_ns}|{size}|{width}x{height}"
-        return hashlib.sha256(os.fsencode(key)).hexdigest() + ".jpg"
+        return _hashed(f"v{THUMB_VERSION}|{canonical_path}|{mtime_ns}|{size}|{width}x{height}")
 
-    def path_for(self, canonical_path: str, mtime_ns: int, size: int, kind: str = STILL) -> str:
-        return os.path.join(self.directory, self.filename_for(canonical_path, mtime_ns, size, kind))
+    def poster_filename_for(self, source: FileKey, kind: str) -> str:
+        """Return the name of a GIF's or video's poster.
+
+        Unlike a still's name it changes when another file of the same size and
+        modification time takes the path.
+        """
+        # The device number is left out because it may differ after a reboot.
+        path, _device, inode, mtime_ns, ctime_ns, size = source
+        width, height = THUMB_SIZE
+        return _hashed(
+            f"{kind}-v{POSTER_VERSION}|{path}|{inode}|{mtime_ns}|{ctime_ns}|{size}|{width}x{height}"
+        )
+
+    def path_for(self, canonical_path: str, mtime_ns: int, size: int) -> str:
+        return os.path.join(self.directory, self.filename_for(canonical_path, mtime_ns, size))
+
+    def poster_path_for(self, source: FileKey, kind: str) -> str:
+        return os.path.join(self.directory, self.poster_filename_for(source, kind))
 
     def lookup_existing(self) -> dict[str, float]:
         """Snapshot existing thumbnail filenames -> mtime in one directory scan."""
@@ -81,28 +94,44 @@ class ThumbnailCache:
             with contextlib.suppress(OSError):
                 os.utime(target)
 
-    def get_or_create(
-        self, canonical_path: str, mtime_ns: int, size: int, kind: str = STILL
-    ) -> str:
-        """Return the thumbnail path of a still or GIF. Raises if it cannot be decoded."""
-        target = self.path_for(canonical_path, mtime_ns, size, kind)
+    def get_or_create(self, canonical_path: str, mtime_ns: int, size: int) -> str:
+        """Return the thumbnail path of a still. Raises if it cannot be decoded."""
+        target = self.path_for(canonical_path, mtime_ns, size)
+        if not self._reuse(target):
+            self._save_image(target, render_thumbnail(canonical_path))
+        return target
+
+    def get_or_create_gif_poster(self, source: FileKey) -> str:
+        """Return the poster path of a listed GIF.
+
+        Raises FileChangedError if the path holds another file by now, or
+        whatever the decoder raises.
+        """
+        target = self.poster_path_for(source, GIF)
+        check_unchanged(source)
+        if not self._reuse(target):
+            poster = render_gif_poster(source[0])
+            check_unchanged(source)
+            self._save_image(target, poster)
+        return target
+
+    def _reuse(self, target: str) -> bool:
+        """Whether the file exists; if so, it counts as recently used."""
         try:
             info = os.stat(target)
             # prune() evicts by mtime; throttle touches to avoid write churn on every open.
             if time.time() - info.st_mtime >= TOUCH_INTERVAL_SECONDS:
                 with contextlib.suppress(OSError):
                     os.utime(target)
-            return target
+            return True
         except FileNotFoundError:
-            pass
-        thumbnail = (render_gif_poster if kind == GIF else render_thumbnail)(canonical_path)
-        self._write(
-            target, lambda stream: thumbnail.save(stream, format="JPEG", quality=JPEG_QUALITY)
-        )
-        return target
+            return False
+
+    def _save_image(self, target: str, image) -> None:
+        self._write(target, lambda stream: image.save(stream, format="JPEG", quality=JPEG_QUALITY))
 
     def store(self, target: str, jpeg: bytes) -> None:
-        """Save a finished poster under a path from path_for()."""
+        """Save a finished poster under a path from poster_path_for()."""
         self._write(target, lambda stream: stream.write(jpeg))
 
     def _write(self, target: str, save: Callable[[BinaryIO], object]) -> None:
@@ -143,6 +172,10 @@ class ThumbnailCache:
                 removed += 1
                 total -= size
         return removed
+
+
+def _hashed(key: str) -> str:
+    return hashlib.sha256(os.fsencode(key)).hexdigest() + ".jpg"
 
 
 def _center_crop_box(src_w: int, src_h: int, dst_w: int, dst_h: int) -> tuple[float, float, float, float]:
@@ -235,7 +268,10 @@ def _serve_worker(cache_dir: str) -> None:
             continue
         try:
             req = json.loads(line)
-            thumb = cache.get_or_create(req["path"], req["mtime_ns"], req["size_bytes"], req["kind"])
+            if req["kind"] == STILL:
+                thumb = cache.get_or_create(req["path"], req["mtime_ns"], req["size_bytes"])
+            else:
+                thumb = cache.get_or_create_gif_poster(tuple(req["source_key"]))
             answer = {"thumb": thumb, "error": None}
         except Exception as failure:
             answer = {"thumb": "", "error": str(failure) or type(failure).__name__}

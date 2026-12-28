@@ -8,13 +8,16 @@ With ``--gif <path>`` it checks that one GIF instead and exits.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import select
+import stat
 import subprocess
 import sys
 import time
 from collections.abc import Iterator
+from typing import BinaryIO
 
 from backend.image_header import ImageHeader, read_gif_header, read_image_header
 
@@ -55,6 +58,19 @@ def check_pixel_cap(width: int, height: int) -> None:
         )
 
 
+def open_regular(path: str) -> BinaryIO:
+    """Open a regular file for reading; raises OSError for anything else.
+
+    A plain open() waits for a writer when a FIFO has taken the file's place,
+    out of reach of any timeout.
+    """
+    stream = open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK))
+    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        stream.close()
+        raise OSError(errno.EINVAL, "Not a regular file", path)
+    return stream
+
+
 @contextlib.contextmanager
 def open_raster(path: str) -> Iterator[object]:
     """Open a supported image that is within the pixel cap, without decoding it.
@@ -63,7 +79,7 @@ def open_raster(path: str) -> Iterator[object]:
     decoders that hyprpaper has no counterpart for, such as EPS.
     """
     Image = _pillow_image()
-    with open(path, "rb") as stream:
+    with open_regular(path) as stream:
         header = read_image_header(stream)
         if header:
             check_pixel_cap(header.width, header.height)
@@ -76,7 +92,7 @@ def open_raster(path: str) -> Iterator[object]:
 def open_gif(path: str) -> Iterator[object]:
     """Open a GIF at its first frame, within the pixel cap and without decoding it."""
     Image = _pillow_image()
-    with open(path, "rb") as stream:
+    with open_regular(path) as stream:
         check_pixel_cap(*read_gif_header(stream)[:2])
         stream.seek(0)
         with Image.open(stream, formats=("GIF",)) as image:
@@ -87,7 +103,7 @@ def open_gif(path: str) -> Iterator[object]:
 
 def read_header(path: str) -> ImageHeader:
     """Return the header of an image of any size, without decoding it."""
-    with open(path, "rb") as stream:
+    with open_regular(path) as stream:
         header = read_image_header(stream)
         if header:
             return header
