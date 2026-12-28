@@ -254,6 +254,30 @@ def test_gif_headers(walls, make_gif):
     assert summary.corrupt == 1
 
 
+def test_oversized_gif_is_not_playable_and_not_rendered(session, walls, make_gif, monkeypatch):
+    path = make_gif("huge.gif")
+    data = bytearray(open(path, "rb").read())
+    data[6:10] = b"\xff\xff\xff\xff"
+    (walls / "huge.gif").write_bytes(data)
+    # Recorded, because a failure raised in a pool thread would go unnoticed.
+    queued = []
+    monkeypatch.setattr(
+        "backend.helper._ThumbWorkerProcess.render",
+        lambda _self, job, _cancelled: queued.append(job) or ("", "queued"),
+    )
+    # The second scan takes the result from the cache.
+    for _ in range(2):
+        session.scan()
+        ((item,),) = [event["items"] for event in session.expect("scan_chunk")]
+        assert (item["metadata_state"], item["corrupt"]) == ("ready", False)
+        assert (item["width"], item["height"]) == (65535, 65535)
+        assert "too large" in item["media_error"]
+        (thumb,) = session.expect("thumb_ready")
+        assert thumb["thumb_url"] == "" and "too large" in thumb["error"]
+        session.pool._executor.submit(int).result(10)
+    assert queued == []
+
+
 def test_a_gif_named_like_a_still_stays_unreadable(walls, make_gif):
     os.rename(make_gif(), walls / "fake.png")
     items, _ = scan(walls)
@@ -389,6 +413,18 @@ def test_missing_tool_and_unreadable_file_say_nothing_about_the_file(walls, fake
     with pytest.raises(MediaUnavailableError, match="ffprobe was not found"):
         validate_motion(str(walls / "a.mp4"), 5)
     assert "Cannot open" in probe_video(str(walls / "gone.mp4")).error
+
+
+@pytest.mark.parametrize("missing", ["N/A", "0.000000", None])
+def test_duration_falls_back_to_the_stream(walls, fake_tool, missing):
+    (walls / "a.mp4").write_bytes(b"x")
+    stream = {"index": 0, "width": 8, "height": 8, "duration": "1.5"}
+    for container, expected in ((missing, 1500), ("2.5", 2500)):
+        report = json.dumps(
+            {"streams": [stream], "frames": [{"width": 8}], "format": {"duration": container}}
+        )
+        fake_tool("ffprobe", f"print({report!r})")
+        assert probe_video(str(walls / "a.mp4")).duration_ms == expected
 
 
 def test_unknown_codec_and_crash_are_unavailable(walls, fake_tool):
@@ -890,6 +926,70 @@ def test_stuck_gif_worker_is_cancelled(session, make_gif, monkeypatch):
     wait_for(lambda: len(workers) == 2)
     session.pool.reset(None)
     wait_for(lambda: workers[1].poll() is not None, 5)
+
+
+def test_cancelled_gif_starts_no_worker(walls, make_gif, monkeypatch):
+    from backend import helper
+
+    make_gif()
+    item = listed(walls, "a.gif")
+    started, events = [], []
+
+    def start(_self):
+        started.append(1)
+        raise OSError("started")
+
+    monkeypatch.setattr(helper._ThumbWorkerProcess, "_ensure_started", start)
+    gate = GenerationGate(events.append)
+    pool = ThumbnailPool(ThumbnailCache(), gate, workers=1)
+    take = pool._take
+
+    def take_then_close():
+        taken = take()
+        gate.switch_to(None)
+        pool.reset(None)
+        return taken
+
+    monkeypatch.setattr(pool, "_take", take_then_close)
+    try:
+        gate.switch_to(1)
+        pool.reset(1)
+        pool.enqueue(1, [item])
+        # The single worker runs this after the GIF.
+        assert pool._executor.submit(lambda: pool._in_flight).result(10) == 0
+    finally:
+        pool.shutdown()
+    assert started == [] and events == [] and pool._rendered == {}
+
+
+@pytest.mark.parametrize("has_poster", [True, False])
+def test_ready_video_gets_no_media_ready_after_its_cache_entry_is_gone(
+    session, walls, monkeypatch, has_poster
+):
+    path = walls / "a.mp4"
+    path.write_bytes(b"x")
+    ready = MediaInfo("ready", 8, 8, stream_index=0)
+    probed = []
+    monkeypatch.setattr("backend.helper.probe_video", lambda *_a, **_k: probed.append(1) or ready)
+    monkeypatch.setattr("backend.helper.render_video_poster", lambda *_a, **_k: b"\xff\xd8")
+    known = MediaCache()
+    known.put(file_key(str(path), os.stat(path)), ready)
+    item = scan(walls, media_cache=known)[0]["a.mp4"]
+    assert item.metadata_state == "ready"
+    poster = session.pool._cache.poster_path_for(item.source_key, "video")
+    if has_poster:
+        session.pool._cache.store(poster, b"jpeg")
+    # The pool's own cache is empty, as after an eviction.
+    session.gate.switch_to(1)
+    session.pool.reset(1)
+    session.pool.enqueue(1, [item])
+    (thumb,) = session.expect("thumb_ready")
+    assert thumb["thumb_url"] and len(probed) == (0 if has_poster else 1)
+    wait_for(lambda: str(path) in session.pool._videos._rendered)
+    os.unlink(poster)
+    session.pool.prioritize(1, [str(path)])
+    assert session.expect("thumb_ready", 2)[1]["error"] is None
+    assert os.path.exists(poster) and session.of("media_ready") == []
 
 
 def test_visible_videos_come_first(walls, monkeypatch):

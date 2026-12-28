@@ -25,7 +25,7 @@ from backend.media import (
     file_key,
     media_kind,
 )
-from backend.raster import open_regular, read_header
+from backend.raster import WallpaperValidationError, check_pixel_cap, open_regular, read_header
 
 # Stills only: callers such as the random command must not pick motion by accident.
 EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
@@ -287,7 +287,12 @@ def _known_media(
     try:
         with open_regular(path) as stream:
             width, height, sample_aspect = read_gif_header(stream)
-        known = MediaInfo(READY, width, height, sample_aspect=sample_aspect)
+        try:
+            check_pixel_cap(width, height)
+            too_large = ""
+        except WallpaperValidationError as error:
+            too_large = str(error)
+        known = MediaInfo(READY, width, height, sample_aspect=sample_aspect, error=too_large)
     except OSError as error:
         return MediaInfo(UNAVAILABLE, error=f"Cannot open the GIF: {error.strerror}")
     except ValueError as error:

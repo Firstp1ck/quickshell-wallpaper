@@ -347,7 +347,8 @@ def _describe(stream: dict, container: dict) -> MediaInfo:
         READY,
         width,
         height,
-        duration_ms=_milliseconds(container.get("duration") or stream.get("duration")),
+        duration_ms=_milliseconds(container.get("duration"))
+        or _milliseconds(stream.get("duration")),
         rotation=rotation,
         mirrored=mirrored,
         sample_aspect=sample_aspect,

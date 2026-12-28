@@ -152,6 +152,8 @@ class _ThumbWorkerProcess:
             + b"\n"
         )
         with self._lock:
+            if job.kind == GIF and cancelled.is_set():
+                return "", "Rendering the GIF preview was cancelled"
             proc = self._ensure_started()
             try:
                 assert proc.stdin is not None and proc.stdout is not None
@@ -216,12 +218,16 @@ class _ThumbWorkerProcess:
 
 @dataclass(frozen=True)
 class VideoJob:
-    """``info`` is None until the video was probed."""
+    """``info`` is None until the video was probed.
+
+    ``pending`` is whether its row still waits for a ``media_ready``.
+    """
 
     path: str
     source_key: FileKey
     poster: str
     info: MediaInfo | None
+    pending: bool
     has_poster: bool = False
 
 
@@ -275,11 +281,11 @@ class VideoPool:
                 has_poster = os.path.exists(poster) and _is_unchanged(key)
                 pending = item.metadata_state == PENDING
                 info = None if pending else self._media_cache.get(key)
-                job = VideoJob(item.path, key, poster, info, has_poster)
+                job = VideoJob(item.path, key, poster, info, pending, has_poster)
                 if has_poster:
                     self._cache.touch_if_stale(poster)
                     hits.append(job)
-                    if info:
+                    if not pending:
                         self._rendered[item.path] = job
                         continue
                 self._pending[item.path] = job
@@ -336,11 +342,13 @@ class VideoPool:
     def _run(self, generation: int, job: VideoJob, is_cancelled: Callable[[], bool]) -> None:
         info = job.info
         if info is None:
+            # Also needed for a row that was ready if the cache has dropped its result since.
             info = self._probe(job.source_key, is_cancelled)
+        if job.pending:
             self._gate.emit(
                 generation, {"event": "media_ready", "path": job.path, **media_fields(info)}
             )
-        if info.state == CORRUPT:
+        if job.pending and info.state == CORRUPT:
             return
         error = None
         if not job.has_poster:
@@ -358,7 +366,7 @@ class VideoPool:
                 error = str(failure) or type(failure).__name__
         with self._lock:
             if generation == self._generation and error is None:
-                self._rendered[job.path] = replace(job, info=info, has_poster=True)
+                self._rendered[job.path] = replace(job, info=info, pending=False, has_poster=True)
             self._needs_prune |= error is None and not job.has_poster
         if not job.has_poster:
             self._emit_thumb(generation, job.path, "" if error else file_url(job.poster), error)
@@ -446,6 +454,8 @@ class ThumbnailPool:
             self._schedule_reap()
 
     def enqueue(self, generation: int, items: list[WallpaperItem]) -> None:
+        refused = [item for item in items if item.media_error and not item.corrupt]
+        items = [item for item in items if not item.media_error]
         videos = [item for item in items if item.media_kind == VIDEO]
         if videos:
             self._videos.enqueue(generation, videos)
@@ -480,6 +490,11 @@ class ThumbnailPool:
                     self._reap_timer.cancel()
                     self._reap_timer = None
                 self._executor.submit(self._run_next)
+        for item in refused:
+            self._gate.emit(
+                generation,
+                {"event": "thumb_ready", "path": item.path, "thumb_url": "", "error": item.media_error},
+            )
         for job, target in hits:
             self._gate.emit(
                 generation,
