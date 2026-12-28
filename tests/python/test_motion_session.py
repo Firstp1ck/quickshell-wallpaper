@@ -1,5 +1,6 @@
 """The picker's session and the CLI with the real supervisor, a fake renderer and compositor."""
 
+import shutil
 import subprocess
 import sys
 
@@ -136,21 +137,26 @@ def test_stop_all_without_a_look_remembers_a_disconnected_monitor(
     assert session.undo().ok and desk.names() == {"eDP-1": "g.gif"}
 
 
-def release_during_stop(desk, monkeypatch):  # noqa: F811
-    """Let layers that outlived their process go once the next stop is asked for."""
-    exchange = motion._exchange
+def release_during(operation, desk, monkeypatch, answered=True):  # noqa: F811
+    """Let layers that outlived their process go once this is asked for. Can lose the reply."""
+    converse = motion._converse
 
-    def releasing(session, message, deadline):
-        if message["op"] == "stop":
-            desk.compositor.released.set()
-        return exchange(session, message, deadline)
+    def releasing(connection, message, deadline):
+        if message["op"] != operation:
+            return converse(connection, message, deadline)
+        desk.compositor.released.set()
+        reply = converse(connection, message, deadline)
+        if not answered:
+            raise motion.MotionError("no answer")
+        return reply
 
-    monkeypatch.setattr(motion, "_exchange", releasing)
+    monkeypatch.setattr(motion, "_converse", releasing)
 
 
+@pytest.mark.parametrize("answered", [True, False])
 @pytest.mark.parametrize("accepted", [False, True])
 def test_a_candidate_that_was_never_accepted_does_not_return_on_undo(
-    desk, wallpapers, monkeypatch, accepted  # noqa: F811
+    desk, wallpapers, monkeypatch, accepted, answered  # noqa: F811
 ):
     session = ApplySession()
     if accepted:
@@ -159,7 +165,7 @@ def test_a_candidate_that_was_never_accepted_does_not_return_on_undo(
     assert not desk.start(DP_1="everywhere.gif").ok
     assert desk.names() == {"DP-1": "g.gif" if accepted else "everywhere.gif"}
     assert "DP-1" in motion.motion_status().unsettled
-    release_during_stop(desk, monkeypatch)
+    release_during("stop", desk, monkeypatch, answered)
     outcome = session.stop_animation("all")
     assert outcome.ok and desk.names() == {}, outcome.error_text()
     assert session.undo_depth == accepted
@@ -168,14 +174,40 @@ def test_a_candidate_that_was_never_accepted_does_not_return_on_undo(
         assert outcome.ok and desk.names() == {"DP-1": "g.gif"}, outcome.error_text()
 
 
+@pytest.mark.parametrize("answered", [True, False])
+def test_an_animation_started_over_a_failed_candidate_does_not_bring_it_back(
+    desk, wallpapers, monkeypatch, answered  # noqa: F811
+):
+    session = ApplySession()
+    desk.compositor.released.clear()
+    assert not desk.start(DP_1="everywhere.gif").ok
+    release_during("start", desk, monkeypatch, answered)
+    outcome = session.apply("DP-1", wallpapers["g"], "cover")
+    assert outcome.ok and session.undo_depth == 1, outcome.error_text()
+    outcome = session.undo()
+    assert outcome.ok and outcome.after["DP-1"] == wallpapers["a"], outcome.error_text()
+    assert desk.names() == {}
+
+
+def test_an_animation_that_fails_is_no_change_to_undo(desk, wallpapers, walls):  # noqa: F811
+    session = ApplySession()
+    path = shutil.copy(wallpapers["g"], walls / "everywhere.gif")
+    desk.compositor.released.clear()
+    outcome = session.apply("DP-1", str(path), "cover")
+    assert "also appeared on eDP-1" in outcome.error_text()
+    # Its layer remains and is reported, but it was never accepted.
+    assert desk.names() == {"DP-1": "everywhere.gif"} and session.undo_depth == 0
+
+
+@pytest.mark.parametrize("answered", [True, False])
 def test_a_stop_that_succeeds_only_when_repeated_can_be_undone(
-    desk, wallpapers, monkeypatch  # noqa: F811
+    desk, wallpapers, monkeypatch, answered  # noqa: F811
 ):
     session = ApplySession()
     assert ApplySession().apply("DP-1", wallpapers["g"], "contain").ok
     desk.compositor.released.clear()
     assert not session.stop_animation("DP-1").ok and session.undo_depth == 0
-    release_during_stop(desk, monkeypatch)
+    release_during("stop", desk, monkeypatch, answered)
     outcome = session.stop_animation("DP-1")
     assert outcome.ok and session.undo_depth == 1, outcome.error_text()
     outcome = session.undo()

@@ -115,6 +115,9 @@ class MotionAssignment:
     # Whether the compositor lists its layer on this monitor only. None if that is not known.
     visible: bool | None = field(default=None, compare=False)
     request: str = field(default="", compare=False)
+    # False if it never passed its checks or ended by itself, and only its layer remains.
+    # None if the supervisor is too old to tell.
+    accepted: bool | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -377,6 +380,9 @@ def _batch(
     results = {}
     for monitor in monitors:
         previous = (before.running or {}).get(monitor)
+        if previous is not None and previous.accepted is False:
+            # Nobody wants that back, so it is nothing that this change replaced.
+            previous = None
         if after.running is None:
             reason = errors.get(monitor) or failure or after.error
             results[monitor] = MotionResult(monitor, "unknown", previous, error=reason)
@@ -460,6 +466,7 @@ def _parse_animations(items: list[dict]) -> dict[str, MotionAssignment]:
             item["fit_mode"],
             item.get("visible"),
             item.get("request", ""),
+            item.get("accepted"),
         )
         for item in items
     }

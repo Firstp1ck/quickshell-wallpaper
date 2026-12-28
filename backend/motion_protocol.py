@@ -7,9 +7,10 @@ The reply to a start or stop has the fields of a status reply, and ``errors`` by
 monitor. ``previous`` lists what played on the monitors concerned right before
 the change, as ``monitor``, ``path``, ``kind`` and ``fit_mode``. It includes one
 that an earlier stop could not remove, but none that ended by itself or never
-passed its checks. ``running`` can list those while their layer remains, so for
-an ``unsettled`` monitor ``previous`` is the better evidence. An older supervisor
-does not send it, so its absence means unknown, not nothing.
+passed its checks. ``running`` can list those while their layer remains, with
+``accepted`` set to false. For an ``unsettled`` monitor ``previous`` is the better
+evidence, because it is read under the lock of the change, but it is lost with the
+reply. An older supervisor sends neither field, so their absence means unknown.
 """
 
 from __future__ import annotations

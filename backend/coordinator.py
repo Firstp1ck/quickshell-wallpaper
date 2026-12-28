@@ -362,7 +362,12 @@ class _Change:
         """What plays now, from the reply to the change if asking again failed."""
         results = {**self.stopped.results, **self.started.results}
         monitors = [*self.stills, *self.files, *self.plan.releases, *self.plan.beneath]
-        left = {m: result.current for m, result in results.items() if result.status != "unknown"}
+        left = {
+            # What remains of a failed animation is about to go, and no change to take back.
+            m: None if result.current and result.current.accepted is False else result.current
+            for m, result in results.items()
+            if result.status != "unknown"
+        }
         return left | {m: after.animation(m) for m in monitors if not after.doubt(m)}
 
     # Judging ----------------------------------------------------------------

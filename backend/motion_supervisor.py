@@ -579,8 +579,12 @@ class Supervisor:
         return [
             {name: getattr(renderer, name) for name in ("monitor", "path", "kind", "fit_mode")}
             for monitor, renderer in self.running.items()
-            if monitor in monitors and not renderer.failure
+            if monitor in monitors and self.is_accepted(renderer)
         ]
+
+    def is_accepted(self, renderer: Renderer) -> bool:
+        """Whether it passed its checks and did not end by itself or give way to another one."""
+        return self.running.get(renderer.monitor) is renderer and not renderer.failure
 
     async def report(self, errors: dict[str, str]) -> dict:
         problem = ""
@@ -606,6 +610,7 @@ class Supervisor:
                 "kind": renderer.kind,
                 "fit_mode": renderer.fit_mode,
                 "request": renderer.request,
+                "accepted": self.is_accepted(renderer),
                 "visible": None
                 if layers is None
                 else layers.get(renderer.process.pid) == {(renderer.monitor, BOTTOM_LEVEL)},

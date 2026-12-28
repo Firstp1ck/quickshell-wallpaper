@@ -404,6 +404,16 @@ def test_the_reply_counts_more_than_a_look_at_an_unsettled_monitor(
     assert (result.previous and result.previous.path) == path
 
 
+@pytest.mark.parametrize("answers", [True, False])
+@pytest.mark.parametrize(("accepted", "known"), [(True, True), (False, False), (None, True)])
+def test_a_look_names_nothing_that_was_never_accepted(protocol_1, answers, accepted, known):
+    # Without `previous` in the reply, or without a reply.
+    protocol_1["answers_stop"] = answers
+    if accepted is not None:
+        protocol_1["running"][0]["accepted"] = accepted
+    assert (stop_dp_1().previous is not None) == known
+
+
 def test_a_lost_look_and_a_lost_reply_leave_it_unknown(protocol_1, lost_look):
     protocol_1.update(answers_stop=False, extra={"previous": [PREVIOUS]})
     batch = stop_motion(None, time.monotonic() + 9)
