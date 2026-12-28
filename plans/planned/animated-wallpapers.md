@@ -1,6 +1,6 @@
 # Animated wallpapers in Quickshell Wallpaper
 
-**Status** · Council approved the design. Playback and coordinator checks are in progress. Distribution and final reviews remain pending.
+**Status** · Council approved the design. The picker, CLI and optional renderer are integrated. Local verification passed. Track PR reviews and mergeability on GitHub.
 
 ## Goal
 
@@ -85,15 +85,15 @@ All items target `feat/gslapper-wallpapers`. Record each result and any remainin
 | Item | Owner | Evidence required | State |
 | --- | --- | --- | --- |
 | 1. Confirm scope and review design | Council | Round 2 unanimous at 632ac70 | Approved |
-| 2. Build and verify renderer, outputs, paths, audio, fits and ownership (§0) | Renderer worker and orchestrator | See renderer results below. Repeat with integrated app | Trial complete |
-| 3. Check resource use (§0) | Orchestrator | Ten cycles with 43826ab. Repeat at integration | Trial complete |
-| 4. Share state and supervise gSlapper (§1–2) | Backend worker | 97a3370 integrated supervisor and coordinator. See stress results below | In review |
-| 5. Apply, Stop, Random, Shuffle and Undo (§2–3) | Backend worker | 29244d4 and a839810. Real double Undo, Stop and mixed Shuffle passed | In review |
+| 2. Build and verify renderer, outputs, paths, audio, fits and ownership (§0) | Renderer worker and orchestrator | Exact-match tests, frame captures, audio trace, failure and widget checks below | Verified |
+| 3. Check resource use (§0) | Orchestrator | Ten paired replacements on two isolated outputs. See usage and latency below | Verified |
+| 4. Share state and supervise gSlapper (§1–2) | Backend worker | Supervisor recovery and output isolation at 97a3370 and coordinator recovery at 189b2cd | Verified |
+| 5. Apply, Stop, Random, Shuffle and Undo (§2–3) | Backend worker | Real double Undo, Stop, mixed Shuffle and external still race. The recovery tests exercise initial and final status loss | Verified |
 | 6. Discover media and cache posters (§3) | Media worker | 2a98b5e and 53e0604. Named pipe rejection and scan latency verified | Verified |
-| 7. Update picker and protocol (§3) | UI worker | f6f2b65 and a839810. Real picker and offscreen checks. Review fixes pending | In progress |
-| 8. Verify distribution and documentation (§4) | Packaging worker and orchestrator | AppImage with and without tools, session lifetime, setup and rollback | Pending |
-| 9. Review and verify integration (§4) | Orchestrator | Wave reviews, final suites, lint, visual matrix and cleanup | Pending |
-| 10. Prepare unmerged PR | Orchestrator | Current base, checks and two fresh reviews | Pending |
+| 7. Update picker and protocol (§3) | UI worker | cfd0bff, 228 QML cases and two GUI breaker passes. Filtered selection survived a rescan | Verified |
+| 8. Verify distribution and documentation (§4) | Packaging worker and orchestrator | 189b2cd AppImage with missing tools, playback after unmount and control from checkout. Setup and widget limits at 4df1d72 | Verified |
+| 9. Review and verify integration (§4) | Orchestrator | Wave reviews, checks, isolated tests and cleanup below | Verified |
+| 10. Prepare unmerged PR | Orchestrator | Base 1dac629. Record both fresh reviews on the PR or in the final handoff | PR gate |
 
 ## Council round 1
 
@@ -138,5 +138,13 @@ The combined media and supervisor checks passed, 221 tests. The renderer passed 
 - Supervisor 858e7bb and 6c6c826 address stale file identity per target, expiry before launch and Stop, interrupted teardown, uncertain layer removal across outputs, a lost reply and invalid runtime locks. The worker ran 101 motion tests. Keep an empty runtime directory and released lock after failed startup for reuse. A malformed monitor string is outside the supported client protocol. Defer event-driven readiness and unmap polling changes without measured benefit.
 - With 6c6c826 and the patched renderer, ten paired replacements on eDP-1 and DP-1 took 1.765–1.921 s each. The two single starts took 1.307 and 0.956 s. Independent Stop took 0.508 s. RSS ranged from 115 to 120 MiB for GIFs and 137 to 142 MiB for video. Short process CPU samples ranged from 0 to 5.3%. Card-wide GPU activity was 7–26% and includes other applications. The run covered failure, reapply behind motion, unplug, replug and a forced renderer crash. No test renderer, supervisor, layer or launch directory persisted. This was a short trial on small fixtures.
 - A one-second MP4 with AAC audio advanced past two loops. GStreamer playsink reported “no audio needed”. Wayland tracing showed an empty input region. A fullscreen Qt window covered the motion layer on the same output. Exiting fullscreen revealed moving frames.
-- A temporary assembly of the coordinator, 53e0604 and f6f2b65 passed real picker Apply, Peek, monitor move, reopen and Undo, playback after picker shutdown and CLI Stop in disposable Hyprland. The helper restored a GIF and the prior still with successive Undos, restored stopped motion and kept playing through invalid replacement attempts. Mixed Shuffle showed distinct GIF, video and still assignments across three outputs. Repeat on the final candidate.
+- A temporary assembly of the coordinator, 53e0604 and f6f2b65 passed real picker Apply, Peek, monitor move, reopen and Undo, playback after picker shutdown and CLI Stop in disposable Hyprland. The helper restored a GIF and the prior still with successive Undos, restored stopped motion and kept playing through invalid replacement attempts. Mixed Shuffle showed distinct GIF, video and still assignments across three outputs. Repeated on 189b2cd.
 - On 500 synthetic hard-linked still entries, median warm scan time over eleven runs was 5.18 ms compared with 4.91 ms on upstream 1dac629. For 250 stills, 125 GIFs and 125 videos, the first 50 entries took 0.70 ms warm and the scan took 5.99 ms. No video probe ran on the scan path. These timings exclude thumbnail generation.
+- The real picker showed seven gallery entries where the earlier build showed one. Offscreen checks covered compact 800×450 and narrow 400×860 layouts. A 400×300 window falls below the usable size. A video changing during a filtered rescan now keeps its selection until metadata returns. A rejected Enter can leave the earlier checking message until the next action. The enabled Apply button works. Poster captures did not reproduce suspected clipping.
+- The bottom layer survived a hyprpaper reapply. An existing bottom-layer widget disappeared while playing and returned on Stop. A panel and widget on the top layer remained visible. The user chose to retain the bottom layer and recommend top-layer widgets. The setup guide and GUI checks record this. Physical pointer clicks and a physical dock were not tested.
+- After the second review the user authorized fixing all verified defects with regression tests. Both reviewers identified the same remaining cases. At 189b2cd, Stop all reaches the supervisor even when the first status fails, recovery uses prior assignments for unsettled outputs, and Undo retains a restored animation until visibility is confirmed. The worker reproduced 18 failures on cfd0bff and passed 222 focused tests after the fix. An isolated trial with real players injected missing observations and a failed write. Undo retained its two entries and restored the original still on recovery.
+- A change to the still while the GIF restarted survived Undo. Random with GIFs waited through a 4.7 s lock hold and plain Random remained still-only. The Stop mock uses the production result classifier. Leave the final still check per monitor to reduce the race window. Defer reusing canonical paths in Random and Shuffle pending a measured slowdown.
+- Test packages included Hyprland 0.57.2-5, hyprpaper 0.8.5-6, Quickshell 0.3.2-1, Mesa 26.3.2-1, GStreamer and gst-libav 1.28.10-2 and FFmpeg 9.1-4. No global packages or live settings changed.
+- Full run at cfd0bff passed 531 Python and integration tests, 228 offscreen QML tests, Qt lint, ShellCheck, literal color check, AppImage build and checksum. The Python run reported six deprecation warnings. Rebuilt at 189b2cd and passed 211 affected Python and integration tests. Reused unchanged checks. The final documentation commit does not change the payload.
+- The FUSE harness initially omitted fusermount3 from the restricted PATH. Restored that utility and replaced a fixed sleep with a bounded wait for unmount. The packaged and checkout CLIs controlled one another after unmount. Missing renderer, ffprobe and ffmpeg were tested separately. Stills remained usable. No live installation was performed.
+- The final coordinator trial on two outputs passed ten paired replacements in 1.845–1.999 s each, independent Stop in 0.518 s, failed replacement, reapply, hotplug, replug and forced crash. The host reported AMD Navi 31 and integrated Radeon 610M adapters. The isolated picker recording captured 112 frames over 14 seconds. Test processes and mounts were gone after teardown.
