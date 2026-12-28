@@ -11,6 +11,7 @@ deadlines are absolute time.monotonic() values, which processes share on Linux.
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import socket
@@ -19,7 +20,7 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from backend.media import (
     SQUARE_PIXELS,
@@ -120,6 +121,10 @@ class MotionStatus:
     error: str = ""
     # Why an animation ended that nobody stopped, until the next change on that monitor.
     ended: dict[str, str] = field(default_factory=dict)
+    # Monitors where a renderer that should be gone may still show something, and why.
+    unsettled: dict[str, str] = field(default_factory=dict)
+    # Whether a monitor that is in neither dict surely shows no animation.
+    complete: bool = field(default=True, compare=False)
 
     @property
     def known(self) -> bool:
@@ -286,14 +291,14 @@ def start_motion(
     try:
         targets = []
         for monitor, file in files.items():
-            if _file_key(file.path) != file.key:
-                raise MotionError(f"{os.path.basename(file.path)} changed after it was checked")
             targets.append(
                 {
                     "monitor": check_connector(monitor),
                     "path": file.path,
                     "kind": file.kind,
                     "fit_mode": file.fit_mode,
+                    # Compared right before the launch, which can be long after this.
+                    "identity": file.key,
                 }
             )
         message = {
@@ -314,23 +319,43 @@ def start_motion(
 def stop_motion(monitors: Iterable[str] | None, deadline: float) -> MotionBatch:
     """Stop the app-owned animations of these monitors, or all of them for None.
 
-    A monitor without one counts as confirmed. Never raises WallpaperError.
+    A monitor without one counts as confirmed. Never raises WallpaperError, and
+    ends nothing after it returns.
     """
     before = _status(min(deadline, time.monotonic() + STATUS_TIMEOUT))
     names = None if monitors is None else list(monitors)
-    message = {"op": "stop", "protocol": PROTOCOL, "monitors": names}
+    message = {
+        "op": "stop",
+        "protocol": PROTOCOL,
+        "monitors": names,
+        "deadline": deadline - RECONCILE_SECONDS,
+    }
     errors: Mapping[str, str] = {}
     failure = ""
     try:
         session = Session.from_environment()
         reply = _exchange(session, message, deadline - RECONCILE_SECONDS + ANSWER_GRACE)
-        after = MotionStatus({}) if reply is None else _parse_status(reply)
-        errors = {} if reply is None else reply.get("errors", {})
+        if reply is not None:
+            # Every version reports in `errors` what it could not remove.
+            after = replace(_parse_status(reply), complete=True)
+            errors = reply.get("errors", {})
+        elif before.running == {} and before.complete and not before.unsettled:
+            after = before
+        else:
+            raise MotionError("The animation process ended before it confirmed the removal")
     except WallpaperError as error:
         failure = str(error)
         after = _status(deadline, settle=True)
     if names is None:
-        names = list({**(before.running or {}), **(after.running or {}), **errors})
+        names = list(
+            {
+                **(before.running or {}),
+                **before.unsettled,
+                **(after.running or {}),
+                **after.unsettled,
+                **errors,
+            }
+        )
     return _batch(names, None, before, after, errors, failure)
 
 
@@ -351,16 +376,28 @@ def _batch(
             results[monitor] = MotionResult(monitor, "unknown", previous, error=reason)
             continue
         current = after.running.get(monitor)
+        unsettled = after.unsettled.get(monitor, "")
+        if current is None:
+            unobserved = bool(unsettled) or not (
+                after.complete or _shows_nothing(before, monitor)
+            )
+        else:
+            unobserved = current.visible is None
+        if unobserved and (unsettled or request is None):
+            reason = errors.get(monitor) or failure or unsettled or after.error
+            results[monitor] = MotionResult(monitor, "unknown", previous, error=reason)
+            continue
         if request is None:
             reached = current is None
         else:
             reached = current is not None and current.request == request and current.visible is True
-        if reached and not errors.get(monitor):
+        if reached and not unsettled and not errors.get(monitor):
             results[monitor] = MotionResult(monitor, "confirmed", previous, current)
             continue
         reason = (
             errors.get(monitor)
             or failure
+            or unsettled
             or after.ended.get(monitor)
             or after.error
             or "The animation is not shown as requested"
@@ -372,6 +409,15 @@ def _batch(
     return MotionBatch(results, failure)
 
 
+def _shows_nothing(status: MotionStatus, monitor: str) -> bool:
+    return (
+        status.running is not None
+        and status.complete
+        and monitor not in status.running
+        and monitor not in status.unsettled
+    )
+
+
 def _status(deadline: float, settle: bool = False) -> MotionStatus:
     """With ``settle``, wait until the supervisor has finished or undone earlier requests."""
     try:
@@ -379,8 +425,9 @@ def _status(deadline: float, settle: bool = False) -> MotionStatus:
         reply = _exchange(session, {"op": "status", "protocol": PROTOCOL, "settle": settle}, deadline)
     except WallpaperError as error:
         return MotionStatus(None, str(error))
-    # Without a supervisor there are no animations, because they cannot outlive it.
-    return MotionStatus({}) if reply is None else _parse_status(reply)
+    # Without a supervisor there are no animations, because they cannot outlive it. If it ended
+    # during a request, though, nobody saw their last pictures disappear.
+    return MotionStatus({}, complete=not settle) if reply is None else _parse_status(reply)
 
 
 def _parse_status(reply: dict) -> MotionStatus:
@@ -396,7 +443,14 @@ def _parse_status(reply: dict) -> MotionStatus:
             )
             for item in reply["running"]
         }
-        return MotionStatus(running, reply.get("error", ""), dict(reply.get("ended", {})))
+        return MotionStatus(
+            running,
+            reply.get("error", ""),
+            dict(reply.get("ended", {})),
+            dict(reply.get("unsettled", {})),
+            # Protocol 1 forgets a renderer once it was reaped, before its layer is gone.
+            complete="unsettled" in reply,
+        )
     except (KeyError, TypeError, ValueError):
         reason = reply.get("error") or "The animation process sent an unreadable answer"
         return MotionStatus(None, str(reason))
@@ -428,6 +482,8 @@ def _start(message: dict, deadline: float) -> dict:
 
 def _launch_supervisor(deadline: float) -> None:
     """Start a supervisor and return once it, or a concurrent one, accepts requests."""
+    if time.monotonic() >= deadline:
+        raise MotionError("Not attempted: the deadline was reached")
     environment = {name: value for name, value in os.environ.items() if name != PICKER_MARK}
     try:
         # The launched process sets everything up, reports errors, and leaves a detached child behind.
@@ -461,6 +517,9 @@ def _converse(connection: socket.socket, message: dict, deadline: float) -> dict
     answer = bytearray()
     with connection:
         try:
+            # `deadline` includes time for the answer. A change must not begin that late.
+            if time.monotonic() >= message.get("deadline", math.inf):
+                raise MotionError("Not attempted: the deadline was reached")
             connection.settimeout(max(POLL_SECONDS, deadline - time.monotonic()))
             connection.sendall(encode(message))
             while not answer.endswith(b"\n"):

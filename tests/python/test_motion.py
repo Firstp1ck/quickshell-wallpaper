@@ -1,16 +1,27 @@
 """Checks before playback: the renderer build, files, fit modes, names and paths."""
 
+import errno
+import json
 import os
 import shutil
+import socket
 import subprocess
+import threading
 import time
 
 import pytest
 from PIL import Image
 
-from backend import motion
+from backend import motion, motion_protocol
 from backend.media import SQUARE_PIXELS, MediaInfo, MediaUnavailableError, MotionCheck
-from backend.motion import MotionError, motion_capability, motion_status, validate_motion_file
+from backend.motion import (
+    MotionError,
+    motion_capability,
+    motion_status,
+    start_motion,
+    stop_motion,
+    validate_motion_file,
+)
 from backend.motion_protocol import MAX_URI_BYTES, Session, check_connector, query_reply
 from backend.raster import WallpaperValidationError
 from backend.scanner import file_url
@@ -163,6 +174,182 @@ def test_refuses_runtime_directories_that_are_unsafe_or_too_long(monkeypatch, tm
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(long))
     with pytest.raises(MotionError, match="too long"):
         Session.from_environment()
+
+
+@pytest.fixture
+def listen():
+    """Accept connections on a control socket without ever answering."""
+    with socket.socket(socket.AF_UNIX) as listener:
+
+        def start(directory):
+            listener.bind(os.path.join(directory, "control"))
+            listener.listen()
+            listener.setblocking(False)
+            return listener
+
+        yield start
+
+
+@pytest.mark.parametrize("unsafe", ["readable", "symlink"])
+def test_never_connects_in_an_unsafe_directory(listen, unsafe):
+    directory = Session.from_environment().directory
+    if unsafe == "symlink":
+        target = f"{directory}-target"
+        os.mkdir(target, 0o700)
+        os.symlink(target, directory)
+    else:
+        os.mkdir(directory)
+        os.chmod(directory, 0o750)
+    listener = listen(directory)
+    status = motion_status()
+    assert status.running is None and "Not a private directory" in status.error
+    assert stop_motion(["DP-1"], time.monotonic() + 5).results["DP-1"].status == "unknown"
+    with pytest.raises(BlockingIOError):
+        listener.accept()
+
+
+def test_an_expired_stop_is_not_sent(listen):
+    directory = Session.from_environment().directory
+    os.mkdir(directory, 0o700)
+    listener = listen(directory)
+    batch = stop_motion(["DP-1"], time.monotonic() + 0.3)
+    assert batch.results["DP-1"].status == "unknown" and "Not attempted" in batch.error
+    received = []
+    while True:
+        try:
+            connection, _ = listener.accept()
+        except BlockingIOError:
+            break
+        with connection:
+            received.append(connection.recv(4096))
+    assert any(b'"status"' in data for data in received)
+    assert not any(b'"stop"' in data for data in received)
+
+
+def test_an_expired_start_launches_no_supervisor():
+    batch = start_motion({}, "/renderer", time.monotonic() + 1)
+    assert "Not attempted" in batch.error
+    assert os.listdir(os.environ["XDG_RUNTIME_DIR"]) == []
+
+
+@pytest.mark.parametrize("kind", ["fifo", "symlink", "directory", "socket"])
+def test_an_unusable_lock_means_unknown(kind):
+    session = Session.from_environment()
+    os.mkdir(session.directory, 0o700)
+    if kind == "fifo":
+        os.mkfifo(session.lock)
+    elif kind == "symlink":
+        os.symlink("elsewhere", session.lock)
+    elif kind == "directory":
+        os.mkdir(session.lock)
+    else:
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(session.lock)
+    results = []
+
+    def run():
+        results.append(motion_status())
+        try:
+            session.try_lock()
+        except MotionError as error:
+            results.append(error)
+
+    # A daemon, because opening a FIFO can block without end.
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(3)
+    blocked = thread.is_alive()
+    if blocked and kind == "fifo":
+        os.close(os.open(session.lock, os.O_RDWR))
+    assert not blocked
+    status, refusal = results
+    assert status.running is None and "Cannot check" in status.error
+    assert "Cannot check" in str(refusal)
+    assert os.listdir(session.directory) == ["lock"]
+
+
+def test_a_lock_that_cannot_be_taken_means_unknown(monkeypatch):
+    session = Session.from_environment()
+    os.close(session.try_lock())
+
+    def fail(*_):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(motion_protocol.fcntl, "flock", fail)
+    descriptors = len(os.listdir("/proc/self/fd"))
+    status = motion_status()
+    assert status.running is None and "No locks" in status.error
+    with pytest.raises(MotionError, match="No locks"):
+        session.try_lock()
+    assert len(os.listdir("/proc/self/fd")) == descriptors
+
+
+@pytest.fixture
+def protocol_1():
+    """A supervisor with the literal answers of protocol 1."""
+    directory = Session.from_environment().directory
+    os.mkdir(directory, 0o700)
+    playing = {
+        "monitor": "DP-1", "path": "/a.gif", "kind": "gif", "fit_mode": "cover",
+        "request": "x", "visible": True,
+    }  # fmt: skip
+    state = {"running": [playing], "errors": {}, "answers_stop": True, "removes": True}
+
+    def serve():
+        while True:
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                return
+            with connection:
+                request = json.loads(connection.makefile("rb").readline())
+                errors = {}
+                if request["op"] == "stop":
+                    errors = state["errors"]
+                    if state["removes"]:
+                        state["running"] = []
+                    if not state["answers_stop"]:
+                        continue
+                reply = {
+                    "protocol": 1, "running": state["running"], "ended": {}, "error": "",
+                    "errors": errors,
+                }  # fmt: skip
+                connection.sendall(json.dumps(reply).encode() + b"\n")
+
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(os.path.join(directory, "control"))
+        listener.listen()
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        yield state
+        listener.shutdown(socket.SHUT_RDWR)
+        thread.join(2)
+
+
+def stop_dp_1():
+    return stop_motion(["DP-1"], time.monotonic() + 9).results["DP-1"]
+
+
+def test_a_protocol_1_supervisor_can_be_observed_and_stopped(protocol_1):
+    status = motion_status()
+    assert status.running["DP-1"].path == "/a.gif" and not status.error
+    assert stop_dp_1().status == "confirmed"
+    assert motion_status().running == {}
+
+
+def test_a_protocol_1_supervisor_reports_a_failed_removal(protocol_1):
+    protocol_1["errors"] = {"DP-1": "its last picture is still shown"}
+    result = stop_dp_1()
+    assert result.status == "failed" and "still shown" in result.error
+
+
+@pytest.mark.parametrize(("removes", "status"), [(True, "unknown"), (False, "failed")])
+def test_a_lost_answer_of_protocol_1_confirms_nothing(protocol_1, removes, status):
+    protocol_1.update(answers_stop=False, removes=removes)
+    assert stop_dp_1().status == status
+    # Its status could not tell whether an earlier removal has finished.
+    if removes:
+        assert stop_dp_1().status == "unknown"
 
 
 def test_a_lock_without_an_answer_means_unknown():

@@ -22,7 +22,7 @@ from backend.hyprpaper import _runtime_dir
 from backend.raster import WallpaperError
 
 # Raise this when a start request changes its meaning. Status and stop must stay compatible.
-PROTOCOL = 1
+PROTOCOL = 2
 MAX_MESSAGE = 1 << 20
 
 RENDERER = "gslapper-qsw"
@@ -124,6 +124,10 @@ class Session:
     def make_directory(self) -> None:
         with contextlib.suppress(FileExistsError):
             os.mkdir(self.directory, 0o700)
+        self.check_directory()
+
+    def check_directory(self) -> None:
+        """Raise MotionError if others could have put something here."""
         info = os.lstat(self.directory)
         if (
             not stat.S_ISDIR(info.st_mode)
@@ -134,43 +138,75 @@ class Session:
 
     def try_lock(self) -> int | None:
         """Take the lock a supervisor holds for its whole life, or return None."""
-        flags = os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW
         try:
             self.make_directory()
-            fd = os.open(self.lock, flags, 0o600)
+            fd = self._open_lock(os.O_RDWR | os.O_CREAT)
         except FileNotFoundError:
             # An ending supervisor removed the directory in between.
             return None
+        locked = False
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             # An ending supervisor may have removed this file before it released the lock.
-            if os.path.samestat(os.fstat(fd), os.stat(self.lock)):
-                return fd
-        except (BlockingIOError, FileNotFoundError):
+            locked = self._flock(fd, fcntl.LOCK_EX) and os.path.samestat(
+                os.fstat(fd), os.lstat(self.lock)
+            )
+        except FileNotFoundError:
             pass
-        os.close(fd)
-        return None
+        finally:
+            if not locked:
+                os.close(fd)
+        return fd if locked else None
+
+    def _open_lock(self, flags: int) -> int:
+        """Open the lock without waiting. Raises FileNotFoundError, or MotionError if unusable."""
+        try:
+            # Without O_NONBLOCK, opening a FIFO waits for its other end.
+            fd = os.open(
+                self.lock, flags | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600
+            )
+        except FileNotFoundError:
+            raise
+        except OSError as error:
+            raise MotionError(f"Cannot check {self.lock}: {error.strerror}") from error
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise MotionError(f"Cannot check {self.lock}: Not a regular file")
+        return fd
+
+    def _flock(self, fd: int, kind: int) -> bool:
+        """Lock without waiting. Returns False if another process holds it."""
+        try:
+            fcntl.flock(fd, kind | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        except OSError as error:
+            raise MotionError(f"Cannot check {self.lock}: {error.strerror}") from error
+        return True
 
     def is_supervised(self) -> bool:
         """Whether a supervisor process exists, even one that does not answer."""
         try:
-            fd = os.open(self.lock, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+            fd = self._open_lock(os.O_RDONLY)
         except FileNotFoundError:
             return False
         try:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
+            return not self._flock(fd, fcntl.LOCK_SH)
         finally:
             os.close(fd)
-        return False
 
     def connect(self, deadline: float) -> socket.socket | None:
         """Connect to the supervisor, or return None if there is none.
 
-        Raises MotionError if one exists but accepts no connection in time.
+        Raises MotionError if one exists but accepts no connection in time, or if
+        the directory is unsafe, because anyone could answer there.
         """
         while True:
+            try:
+                self.check_directory()
+            except FileNotFoundError:
+                return None
+            except OSError as error:
+                raise MotionError(f"Cannot check {self.directory}: {error.strerror}") from error
             connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             connection.settimeout(max(POLL_SECONDS, deadline - time.monotonic()))
             try:

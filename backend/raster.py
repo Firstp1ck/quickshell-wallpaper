@@ -133,7 +133,7 @@ def validate_gif(canonical_path: str) -> dict:
     Later frames are not decoded. Raises WallpaperValidationError.
     """
     try:
-        with open(canonical_path, "rb") as stream:
+        with open_regular(canonical_path) as stream:
             sample_aspect = read_gif_header(stream)[2]
         with open_gif(canonical_path) as image:
             size = image.size

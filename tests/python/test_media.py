@@ -501,6 +501,17 @@ def test_diagnostics_do_not_decide_about_the_codec(walls, fake_tool, noise):
 # Bounds
 
 
+def test_validation_refuses_a_gif_replaced_by_a_fifo(make_gif):
+    path = make_gif()
+    os.unlink(path)
+    os.mkfifo(path)
+    # In its own process first, so that a blocked open ends in a timeout and not in a hang.
+    with pytest.raises(WallpaperValidationError, match="Not a regular file"):
+        validate_motion(path, 5)
+    with pytest.raises(WallpaperValidationError, match="Not a regular file"):
+        raster.validate_gif(path)
+
+
 @pytest.mark.parametrize("name", ["a.mp4", "a.gif", "a.png"])
 def test_fifo_does_not_block(walls, fake_tool, name):
     fake_tool("ffprobe", "raise SystemExit('started')")
