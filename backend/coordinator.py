@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 from backend import motion
 from backend.hyprpaper import (
@@ -99,6 +99,10 @@ class ApplyOutcome:
     error: str | None = None
     # Stills sent to hyprpaper, whether or not that worked.
     written: dict[str, Assignment] = field(default_factory=dict)
+    # Those of them that hyprpaper took. An unchanged path alone is no evidence for a new fit mode.
+    accepted: set[str] = field(default_factory=set)
+    # Where a still was not restored, because another program had replaced it meanwhile.
+    preserved: set[str] = field(default_factory=set)
     # Animations after the change, also if the last observation failed.
     animations_left: dict[str, MotionAssignment | None] = field(default_factory=dict)
 
@@ -152,8 +156,9 @@ class ApplyOutcome:
             parts.append(self.error)
         return "; ".join(parts + self.notes)
 
-    @staticmethod
-    def _describe_release(result: MonitorResult) -> str:
+    def _describe_release(self, result: MonitorResult) -> str:
+        if self.seen_before.doubt(result.monitor):
+            return f"No animation is playing on {result.monitor} now"
         if not result.changed:
             return f"No animation was playing on {result.monitor}"
         if result.observed_path is None:
@@ -261,16 +266,22 @@ class _Change:
         if self.files:
             limit = self.motion_deadline(motion.start_seconds(len(self.files)))
             self.started = motion.start_motion(self.files, plan.renderer, limit)
-        for monitor, assignment in plan.beneath.items():
+        self.recall_animations()
+        for monitor in plan.beneath:
             # Without the animation this would replace the visible wallpaper by an intermediate one.
             if monitor not in self.files or self.started.results[monitor].ok:
-                self.send_still(monitor, assignment)
+                self.restore_beneath(monitor)
 
         after = self.outcome.seen_after = observe_all(self.budget)
         self.outcome.animations_left = self.animations_left(after)
+        self.outcome.accepted = {
+            monitor
+            for monitor, still in self.outcome.written.items()
+            if after.still(monitor) == still.path
+            and (self.errors[monitor] is None or self.before.still(monitor) != still.path)
+        }
         self.outcome.results = [
-            *(self.judge_covered(m) for m in self.covered),
-            *(self.judge_still(m, after.stills) for m in self.stills if m not in self.covered),
+            *(self.judge_visible_still(m) for m in self.stills),
             *(self.judge_animation(m) for m in self.files),
             *(self.judge_beneath(m) for m in plan.beneath if m not in self.files),
             *(self.judge_release(m) for m in plan.releases),
@@ -288,9 +299,30 @@ class _Change:
         self.outcome.written[monitor] = assignment
         self.errors[monitor] = send_wallpaper(monitor, assignment, self.budget)
 
+    def restore_beneath(self, monitor: str) -> None:
+        # Starting an animation takes seconds, in which another program can have set a wallpaper.
+        try:
+            now = get_active(self.budget.next_call_timeout()).get(monitor, "")
+        except HyprctlError as error:
+            self.errors[monitor] = str(error)
+            return
+        beneath = self.plan.beneath[monitor]
+        if now == beneath.expected:
+            self.send_still(monitor, beneath.still)
+        else:
+            self.outcome.preserved.add(monitor)
+
+    def recall_animations(self) -> None:
+        """Complete a failed first look with what the change itself found playing."""
+        if self.before.motion.known:
+            return
+        results = {**self.stopped.results, **self.started.results}
+        recalled = {m: result.previous for m, result in results.items() if result.previous}
+        self.before = self.outcome.seen_before = replace(self.before, recalled=recalled)
+
     def motion_deadline(self, seconds: float) -> float:
         final = MOTION_QUERY_SECONDS + 2 * self.budget.call_timeout
-        final += self.budget.call_timeout * len(self.plan.beneath)
+        final += 2 * self.budget.call_timeout * len(self.plan.beneath)
         return min(time.monotonic() + seconds, self.budget.deadline - final)
 
     def animations_left(self, after: Observation) -> dict[str, MotionAssignment | None]:
@@ -303,7 +335,7 @@ class _Change:
     # Judging ----------------------------------------------------------------
 
     def judge_still(self, monitor: str, stills: Mapping[str, str] | None) -> MonitorResult:
-        """Judge the still alone. That is all there is to see without an animation."""
+        """Judge the still alone, whatever covers it."""
         assignment, command_error = self.stills[monitor], self.errors[monitor]
         observed = stills.get(monitor) if stills is not None else None
         # "" is an observation too: the monitor lost its wallpaper. None means unknown.
@@ -332,8 +364,11 @@ class _Change:
             error=error,
         )
 
-    def judge_covered(self, monitor: str) -> MonitorResult:
-        """Judge a still that was set below an animation, which then had to end."""
+    def judge_visible_still(self, monitor: str) -> MonitorResult:
+        """Judge a still by what is visible, also where no animation was expected.
+
+        One that was started for another monitor can end up on this one.
+        """
         after = self.outcome.seen_after
         result = self.judge_still(monitor, after.stills)
         still_changed = result.changed
@@ -346,12 +381,12 @@ class _Change:
         reason = (stopped.error if stopped else "") or self.stopped.error or doubt
         name = os.path.basename(result.requested_path or "")
         if doubt:
-            result.status = "failed"
+            result.status = "failed" if monitor in self.covered else "unconfirmed"
             result.changed = still_changed
             result.error = f"{name} was set, but an animation may still cover it: {reason}"
         elif after.animation(monitor) is not None:
             result.status = "failed"
-            result.error = f"{name} was set, but the animation above it did not end: {reason}"
+            result.error = f"{name} was set, but an animation covers it: {reason or 'it did not end'}"
         elif stopped is not None and not stopped.ok:
             result.status = "unconfirmed"
             result.error = f"changed without confirmation ({reason})"
@@ -386,11 +421,22 @@ class _Change:
     def judge_beneath(self, monitor: str) -> MonitorResult:
         """Judge a still restored below an animation that stays."""
         after = self.outcome.seen_after
-        error = self.beneath_error(monitor)
-        animation = self.before.animation(monitor)
+        animation, now = self.before.animation(monitor), after.animation(monitor)
+        status, error = "confirmed", None
+        doubt = after.doubt(monitor)
+        if doubt or (now == animation and now is not None and now.visible is None):
+            reason = doubt or after.motion.error or "the compositor did not answer"
+            status, error = "failed", f"it is unknown whether the animation is shown: {reason}"
+        elif now != animation or now is None or now.visible is False:
+            status = "failed"
+            error = after.motion.ended.get(monitor) or "The animation is not shown any more"
+        elif error := self.beneath_error(monitor):
+            status = "failed"
+        elif monitor in self.outcome.preserved:
+            return MonitorResult(monitor, "skipped", error="its wallpaper was changed since")
         return MonitorResult(
             monitor,
-            "failed" if error else "confirmed",
+            status,
             animation.path if animation else None,
             after.shown(monitor),
             animation.fit_mode if animation else None,
@@ -399,9 +445,9 @@ class _Change:
         )
 
     def beneath_error(self, monitor: str) -> str | None:
-        assignment = self.plan.beneath.get(monitor)
-        if assignment is None:
+        if monitor not in self.plan.beneath or monitor in self.outcome.preserved:
             return None
+        assignment = self.plan.beneath[monitor].still
         reason = self.errors.get(monitor)
         if reason is None and self.outcome.seen_after.still(monitor) != assignment.path:
             reason = "hyprpaper does not report it"
@@ -493,4 +539,7 @@ def stop_animation(target: str) -> ApplyOutcome:
             monitors = playing
         return Plan(releases=monitors)
 
-    return apply_plan(planner)
+    budget = Budget()
+    # Before the wait for the lock, which another action with animations can hold for long.
+    allow_motion(budget)
+    return apply_plan(planner, budget)

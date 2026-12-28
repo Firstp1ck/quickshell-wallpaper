@@ -51,6 +51,14 @@ class Snapshot:
         return self.observation.active() or {}
 
 
+@dataclass(frozen=True)
+class Beneath:
+    """A still to restore below an animation, if ``expected`` is still the path there."""
+
+    still: Assignment
+    expected: str | None
+
+
 @dataclass
 class Plan:
     """What to do on each monitor.
@@ -66,7 +74,7 @@ class Plan:
     notes: list[str] = field(default_factory=list)
     chosen_path: str | None = None
     releases: list[str] = field(default_factory=list)
-    beneath: dict[str, Assignment] = field(default_factory=dict)
+    beneath: dict[str, Beneath] = field(default_factory=dict)
     postponed: dict[str, str] = field(default_factory=dict)
     renderer: str = ""
 
@@ -87,6 +95,8 @@ class FileChecker:
         self._budget = budget
         self._decoder = RasterDecoder()
         self._capability: MotionCapability | None = None
+        self._checked: dict[tuple[str, str], MotionFile] = {}
+        self._decoded: set[str] = set()
 
     def __enter__(self) -> FileChecker:
         return self
@@ -111,7 +121,7 @@ class FileChecker:
     def check(
         self, path: str, fit_mode: str, reserve: float = 0.0, limit: float = CHECK_SECONDS
     ) -> Checked:
-        """Return what can be assigned.
+        """Return what can be assigned. Reads each usable file only once.
 
         Raises WallpaperValidationError for an unusable file, its subclass
         MediaUnavailableError if that is not known, and ApplyDeadlineError.
@@ -119,10 +129,15 @@ class FileChecker:
         if is_motion(path):
             if not self.capability.available:
                 raise MediaUnavailableError(self.capability.error)
-            seconds = min(limit, self.seconds_left() - reserve)
-            return motion.validate_motion_file(path, fit_mode, seconds)
+            key = (os.path.realpath(path), fit_mode)
+            if key not in self._checked:
+                seconds = min(limit, self.seconds_left() - reserve)
+                self._checked[key] = motion.validate_motion_file(path, fit_mode, seconds)
+            return self._checked[key]
         canonical = validate_wallpaper_path(path)
-        self._decoder.validate(canonical, self.seconds_left() - reserve)
+        if canonical not in self._decoded:
+            self._decoder.validate(canonical, self.seconds_left() - reserve)
+            self._decoded.add(canonical)
         return Assignment(canonical, fit_mode)
 
 

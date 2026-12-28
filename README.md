@@ -112,7 +112,7 @@ Press `F` or click the star icon on a tile to mark a wallpaper as a favorite wit
 
 GIFs and videos loop without sound on the monitors you choose. A separate player, `gslapper-qsw`, shows them above your still wallpaper. Stills work without it.
 
-1. Clone the repository if you use the AppImage, because the build files are only there. [Build `gslapper-qsw`](packaging/gslapper/README.md) and put it on your `PATH`. An unmodified `gslapper` is not accepted, because it can also draw on another monitor with a similar name. For example, `eDP-1` also matches `DP-1`.
+1. Clone the repository if you use the AppImage, because the build files are only there. [Build `gslapper-qsw`](packaging/gslapper/README.md) and put it on your `PATH`. If you had to change `PATH` for this, restart the picker from a terminal that has the new value: run `quickshell-wallpaper stop`, then `quickshell-wallpaper open`. A running picker keeps the old one. An unmodified `gslapper` is not accepted, because it can also draw on another monitor with a similar name. For example, `eDP-1` also matches `DP-1`.
 2. Install FFmpeg if you want videos. The picker uses `ffprobe` to check a video before it plays and `ffmpeg` to draw its preview. On Arch Linux both are in the `ffmpeg` package.
 3. Press `Ctrl+R` in the picker. Select a GIF or video, choose `Cover` or `Contain` and press `Enter`. If the file can't be played, the bar at the bottom says why.
 

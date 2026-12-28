@@ -128,7 +128,7 @@ Videos are probed with the optional host tool `ffprobe`, which also decodes the 
 
 `per_monitor` entries have `monitor`, `ok`, `status`, `requested_path`, `observed_path`, `fit_mode`, `changed` and `error`. `observed_path` is what is visible afterwards, null if unknown. Where an animation was only ended, `requested_path` and `fit_mode` are null. `status` is one of:
 
-- `confirmed`: the command succeeded, and the request is visible afterwards. For a still, `listactive` shows its path and no animation covers it. For a GIF or video, the compositor lists its layer on this monitor. The only status with `ok: true`.
+- `confirmed`: the command succeeded, and the request is visible afterwards. For a still, `listactive` shows its path and no animation is on the monitor, not even one that was started for another. For a GIF or video, the compositor lists its layer on this monitor. The only status with `ok: true`.
 - `unconfirmed`: the wallpaper changed as requested, but the command failed or timed out, or a part of the request is missing or could not be observed.
 - `failed`: anything else.
 - `skipped`: only for undo. The monitor is disconnected, the earlier file is missing, corrupt or too large, or the monitor was changed since; paths are null.
@@ -163,7 +163,7 @@ The stack lives in the helper's memory, holds 50 entries and survives closing th
 
 With animations an entry holds both layers of a monitor, the still and the animation, and also records a change of the animation's fit mode. Such a monitor follows these rules instead:
 
-- Undo restores the earlier animation, the earlier still below it, or both. It touches the still only if this helper changed it and nobody else has since, so a wallpaper set by another program stays.
+- Undo restores the earlier animation, the earlier still below it, or both. It touches the still only if this helper changed it and nobody else has since, so a wallpaper set by another program stays, also one that appears while the earlier animation starts.
 - If the visible wallpaper was changed since, or the animation that Undo would end has already ended, the monitor is `skipped` and dropped.
 - It is `failed` and stays for a retry if the renderer or `ffprobe` is missing, a check takes too long, or the state is unknown. If only one layer could be restored, the retry covers the other one.
 - If the earlier file can never be shown again, it is dropped, and the next Undo goes back to the wallpaper before that.

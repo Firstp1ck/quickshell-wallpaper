@@ -10,7 +10,7 @@ from backend.hyprpaper import Assignment, Budget
 from backend.layers import allow_motion
 from backend.media import MediaUnavailableError
 from backend.motion import MotionAssignment
-from backend.picks import FileChecker, Plan, Snapshot
+from backend.picks import Beneath, FileChecker, Plan, Snapshot
 from backend.raster import ApplyDeadlineError, WallpaperValidationError
 
 MAX_UNDO_DEPTH = 50
@@ -23,7 +23,8 @@ class LayerChange:
     ``still_before`` is None if there was no still or it was unknown, so that
     none can be restored. ``still_after`` is the path observed afterwards, or
     None if unknown. ``wrote_still`` is whether the app replaced the still, and
-    not some other program.
+    not some other program. ``uncertain`` means that an undo has tried to restore
+    the animation and could not observe the result.
     """
 
     still_before: Assignment | None
@@ -31,6 +32,7 @@ class LayerChange:
     animation_before: MotionAssignment | None = None
     animation_after: MotionAssignment | None = None
     wrote_still: bool = True
+    uncertain: bool = False
 
     @property
     def has_motion(self) -> bool:
@@ -105,17 +107,13 @@ class ApplySession:
         )
         if animation_before != animation_after and written and path_after == written.path:
             # Only then is a new fit of the same still worth an entry of its own.
-            wrote_still = written != still_before
+            wrote_still = monitor in outcome.accepted and written != still_before
         change = LayerChange(still_before, path_after, animation_before, animation_after, wrote_still)
         return change if change.reverts_something else None
 
     def _remember_fit_modes(self, outcome: ApplyOutcome) -> None:
-        for monitor, written in outcome.written.items():
-            if outcome.seen_after.still(monitor) == written.path:
-                failed = any(r.monitor == monitor and r.status == "failed" for r in outcome.results)
-                if failed and outcome.seen_before.still(monitor) == written.path:
-                    continue
-                self._applied[monitor] = written
+        for monitor in outcome.accepted:
+            self._applied[monitor] = outcome.written[monitor]
 
     def _fit_mode_of(self, monitor: str, path: str) -> str:
         applied = self._applied.get(monitor)
@@ -128,7 +126,10 @@ class ApplySession:
             return coordinator.rejected("Nothing to undo")
         entry = self._undo[-1]
         attempt = _Attempt(entry)
-        outcome = coordinator.apply_plan(attempt.plan, allow_no_monitors=True)
+        budget = Budget()
+        if any(change.has_motion for change in entry.values()):
+            allow_motion(budget)
+        outcome = coordinator.apply_plan(attempt.plan, budget, allow_no_monitors=True)
         self._remember_fit_modes(outcome)
         # Without results nothing was attempted and the whole entry is still valid.
         if not outcome.results:
@@ -155,18 +156,33 @@ class ApplySession:
             older = self._undo[index].get(monitor)
             if older is None:
                 continue
-            joined = replace(
-                older,
-                still_after=change.still_after,
-                animation_after=change.animation_after,
-                wrote_still=older.wrote_still or change.wrote_still,
-            )
+            joined = _join(older, change)
             if joined.reverts_something:
                 self._undo[index] = {**self._undo[index], monitor: joined}
             else:
                 rest = {name: item for name, item in self._undo[index].items() if name != monitor}
                 self._undo[index : index + 1] = [rest] if rest else []
             return
+
+
+def _join(older: LayerChange, newer: LayerChange) -> LayerChange:
+    """Combine two changes of a monitor, of which the newer one cannot be undone."""
+    base = older.still_before if older.wrote_still else None
+    if newer.wrote_still and newer.has_motion:
+        # Only the animation is unusable. Unless the newer change replaced the still of the older
+        # one, what it replaced came from another program and is what must return.
+        replaced = newer.still_before.path if newer.still_before else ""
+        if base is None or older.still_after != replaced:
+            base = newer.still_before
+    knows_still = newer.wrote_still or not older.wrote_still
+    return replace(
+        older,
+        still_before=base,
+        still_after=newer.still_after if knows_still else older.still_after,
+        animation_after=newer.animation_after,
+        wrote_still=base is not None,
+        uncertain=False,
+    )
 
 
 class _Attempt:
@@ -221,7 +237,7 @@ class _Attempt:
             return
         start = None
         try:
-            if prior is not None and prior != change.animation_after:
+            if prior is not None and prior != observation.animation(monitor):
                 start = checker.check(prior.path, prior.fit_mode)
         # Comes first, because it is a kind of WallpaperValidationError that may pass.
         except (MediaUnavailableError, ApplyDeadlineError) as error:
@@ -243,14 +259,16 @@ class _Attempt:
         if start is not None:
             plan.assignments[monitor] = start
         if prior is not None and still is not None:
-            plan.beneath[monitor] = still
+            plan.beneath[monitor] = Beneath(still, change.still_after)
         elif still is not None:
             # Set first and revealed by the end of the animation.
             plan.assignments[monitor] = still
         elif prior is None:
             plan.releases.append(monitor)
         elif start is None:
-            plan.skipped[monitor] = "its wallpaper was changed since"
+            plan.skipped[monitor] = (
+                "its wallpaper was changed since" if restores_still else "it was restored already"
+            )
 
     def left_over(
         self, result: coordinator.MonitorResult, outcome: ApplyOutcome
@@ -263,20 +281,21 @@ class _Attempt:
         if monitor in self.planned.postponed:
             return change
         after = outcome.seen_after
-        planned = self.planned.beneath.get(monitor) or self.planned.assignments.get(monitor)
-        if not isinstance(planned, Assignment):
-            planned = None
-        still_done = planned is None or after.still(monitor) == planned.path
+        assignment = self.planned.assignments.get(monitor)
         if not change.has_motion:
-            return None if still_done else change
+            return None if after.still(monitor) == assignment.path else change
+        has_still = monitor in self.planned.beneath or isinstance(assignment, Assignment)
+        still_done = not has_still or monitor in outcome.accepted | outcome.preserved
         animation = outcome.animations_left.get(monitor, change.animation_after)
-        if still_done and animation == change.animation_before:
+        uncertain = bool(after.doubt(monitor))
+        if still_done and animation == change.animation_before and not uncertain:
             return None
         return replace(
             change,
             still_after=after.still(monitor) if still_done else change.still_after,
             animation_after=animation,
             wrote_still=change.wrote_still and not still_done,
+            uncertain=uncertain,
         )
 
 
@@ -284,7 +303,8 @@ def _changed_since(monitor: str, change: LayerChange, snapshot: Snapshot) -> str
     """Return why this monitor must be left alone, or None if it is as the app left it."""
     observation = snapshot.observation
     current, still = observation.animation(monitor), observation.still(monitor)
-    if current != change.animation_after:
+    restored = change.uncertain and current == change.animation_before
+    if current != change.animation_after and not restored:
         if current is None and change.animation_before is None:
             return "the animation has already ended"
         return "its wallpaper was changed since"

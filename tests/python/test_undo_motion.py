@@ -8,6 +8,7 @@ from motion_fake import FakeMotion
 
 from backend.media import MediaUnavailableError
 from backend.motion import MotionCapability
+from backend.raster import RasterDecoder
 from backend.undo import ApplySession
 
 
@@ -212,3 +213,116 @@ def test_first_still_under_an_animation(fake, moving, session, files):
     undo(session, 1)
     assert moving.names == {"DP-1": "g.gif"}
     assert undo(session, 0).after == {"DP-1": files["b"]}, "hyprpaper cannot clear a wallpaper"
+
+
+# Another program, failed looks and layers that are only partly back -----------
+
+
+def test_still_set_while_the_animation_restarts_is_preserved(fake, moving, session, files):
+    apply(session, files["g"])
+    apply(session, files["b"])
+    moving.on_change = lambda: fake.set(active={"DP-1": files["c"]})
+    assert undo(session, 1).after == {"DP-1": files["g"]}
+    assert fake.active == {"DP-1": files["c"]}
+    moving.on_change = lambda: None
+    assert undo(session, 0).after == {"DP-1": files["c"]}
+
+
+def test_failed_look_before_the_still_keeps_it_for_a_retry(fake, moving, session, files):
+    apply(session, files["g"])
+    apply(session, files["b"])
+    moving.on_change = lambda: fake.behave(listactive={"mode": "error"})
+    outcome = session.undo()
+    assert outcome.results[0].status == "unconfirmed" and session.undo_depth == 2
+    assert fake.active == {"DP-1": files["b"]} and moving.names == {"DP-1": "g.gif"}
+    fake.behave()
+    undo(session, 1)
+    assert fake.active == {"DP-1": files["a"]}
+
+
+def test_still_only_retry_notices_that_the_animation_ended(fake, moving, session, files):
+    apply(session, files["g"])
+    apply(session, files["b"])
+    fake.behave(wallpaper={"mode": "error"})
+    session.undo()
+    fake.behave()
+    status, looks = moving.status, []
+
+    def disappearing(deadline=None):
+        looks.append(deadline)
+        if len(looks) == 2:
+            moving.running.clear()
+        return status(deadline)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("backend.motion.motion_status", disappearing)
+        outcome = session.undo()
+    assert outcome.results[0].status == "failed" and session.undo_depth == 2
+    assert outcome.after == {"DP-1": files["a"]}
+    undo(session, 1)
+    assert moving.names == {"DP-1": "g.gif"} and fake.active == {"DP-1": files["a"]}
+
+
+def test_undo_with_an_unknown_result_can_be_repeated(fake, moving, session, files):
+    apply(session, files["g"])
+    apply(session, files["b"])
+    moving.on_change = lambda: setattr(moving, "status_error", "no answer")
+    assert not session.undo().ok and session.undo_depth == 2
+    moving.on_change, moving.status_error = lambda: None, ""
+    assert "restored already" in session.undo().error_text() and session.undo_depth == 1
+    assert undo(session, 0).after == {"DP-1": files["a"]}
+
+
+def test_stop_after_a_failed_look_can_be_undone(moving, session, files):
+    moving.play("DP-1", files["g"], "contain")
+    moving.status_error = "no answer"
+    moving.on_change = lambda: setattr(moving, "status_error", "")
+    assert session.stop_animation("DP-1").ok and session.undo_depth == 1
+    undo(session, 0)
+    assert moving.names == {"DP-1": "g.gif"} and moving.running["DP-1"].fit_mode == "contain"
+
+
+def test_failed_fit_of_the_same_still_stays_for_a_retry(fake, moving, session, files):
+    apply(session, files["a"], "cover")
+    apply(session, files["g"])
+    apply(session, files["a"], "tile")
+    fake.behave(wallpaper={"mode": "error"})
+    outcome = session.undo()
+    assert outcome.results[0].status == "unconfirmed" and session.undo_depth == 2
+    assert session._fit_mode_of("DP-1", files["a"]) == "tile"
+    fake.behave()
+    undo(session, 1)
+    assert fake.wallpaper_requests[-1] == f"DP-1, {files['a']}, cover"
+    assert session._fit_mode_of("DP-1", files["a"]) == "cover"
+
+
+def test_dropped_animation_does_not_resurrect_a_still_of_the_past(fake, moving, session, files):
+    apply(session, files["g"])
+    fake.set(active={"DP-1": files["c"]})
+    apply(session, files["b"])
+    os.unlink(files["g"])
+    assert session.undo().results[0].status == "skipped" and session.undo_depth == 1
+    assert undo(session, 0).after == {"DP-1": files["c"]}
+
+
+def test_dropped_animation_keeps_the_chain_of_own_stills(fake, moving, session, files):
+    apply(session, files["b"])
+    apply(session, files["g"])
+    apply(session, files["c"])
+    os.unlink(files["g"])
+    assert not session.undo().ok and session.undo_depth == 2
+    assert undo(session, 1).after == {"DP-1": files["b"]}
+    assert undo(session, 0).after == {"DP-1": files["a"]}
+
+
+def test_files_are_checked_once_per_undo(fake, moving, session, files, monkeypatch):
+    names = ["DP-1", "DP-2", "DP-3"]
+    fake.set(monitors=[monitor(name) for name in names], active=dict.fromkeys(names, files["a"]))
+    apply(session, files["b"], target="all")
+    decoded = []
+    validate = RasterDecoder.validate
+    monkeypatch.setattr(
+        RasterDecoder, "validate", lambda *args: decoded.append(args[1]) or validate(*args)
+    )
+    undo(session, 0)
+    assert decoded == [files["a"]]

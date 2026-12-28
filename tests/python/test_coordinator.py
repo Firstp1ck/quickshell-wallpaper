@@ -368,3 +368,47 @@ def test_helper_reports_animations(fake, moving, files, monkeypatch):
     assert undone["ok"] and undone["animations"] == {"DP-1": files["v"]}
     assert undone["summary"] == "Restored v.mp4 to DP-1 (Cover)"
     assert "'target'" in request(cmd="stop_animation", request_id=4)["error"]
+
+
+# A look that disagrees or failed ---------------------------------------------
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_shuffled_still_is_not_confirmed_under_a_stray_animation(fake, moving, files, known):
+    def stray():
+        still, moved = ("DP-1", "DP-2") if "DP-2" in moving.running else ("DP-2", "DP-1")
+        if known:
+            moving.play(still, moving.running[moved].path)
+        else:
+            moving.unsettled[still] = "a renderer drew here"
+        strays.append(still)
+
+    strays = []
+    moving.on_change = stray
+    outcome = shuffled([files["a"], files["g"]])
+    by_name = {result.monitor: result for result in outcome.results}
+    result = by_name[strays[0]]
+    assert result.requested_path == files["a"] and fake.active == {strays[0]: files["a"]}
+    assert result.status == ("failed" if known else "unconfirmed")
+    assert "a.png to" not in outcome.summary() and not outcome.ok
+
+
+def test_stop_after_a_failed_look_reports_what_it_ended(fake, moving, files):
+    fake.set(active={"DP-1": files["a"], "DP-2": files["b"]})
+    moving.play("DP-1", files["g"])
+    moving.status_error = "no answer"
+    moving.on_change = lambda: setattr(moving, "status_error", "")
+    outcome = stop_animation("all")
+    assert outcome.ok and outcome.results[0].changed
+    assert outcome.summary() == (
+        "Stopped the animation on DP-1 (now shows a.png); No animation is playing on DP-2 now"
+    )
+
+
+def test_stop_gets_its_whole_limit_before_the_lock(fake, moving, monkeypatch):
+    waits = []
+    lock = coordinator.apply_lock
+    monkeypatch.setattr(coordinator, "apply_lock", lambda limit: waits.append(limit) or lock(limit))
+    begin = time.monotonic()
+    assert stop_animation("DP-1").ok
+    assert waits[0] - begin >= layers.MOTION_LOCK_SECONDS

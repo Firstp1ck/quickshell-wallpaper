@@ -42,11 +42,13 @@ class Observation:
     """Stills and animations read at one point.
 
     ``stills`` is None if hyprpaper could not be asked and ``still_error`` says why.
+    ``recalled`` holds animations that were learned about only afterwards.
     """
 
     stills: dict[str, str] | None = None
     motion: MotionStatus = field(default_factory=lambda: MotionStatus(None))
     still_error: str = ""
+    recalled: dict[str, MotionAssignment] = field(default_factory=dict)
 
     def still(self, monitor: str) -> str | None:
         """The path hyprpaper reports, "" for none, or None if unknown."""
@@ -54,6 +56,8 @@ class Observation:
 
     def doubt(self, monitor: str) -> str:
         """Why it is unknown whether an animation is shown here, or "" if it is known."""
+        if monitor in self.recalled:
+            return ""
         if not self.motion.known:
             return self.motion.error or "The animation process did not answer"
         return self._unsettled.get(monitor, "")
@@ -65,6 +69,8 @@ class Observation:
 
     def animation(self, monitor: str) -> MotionAssignment | None:
         """The animation the app runs here. None also stands for an unknown state, see doubt()."""
+        if monitor in self.recalled:
+            return self.recalled[monitor]
         return None if self.doubt(monitor) else self.motion.running.get(monitor)
 
     def shown(self, monitor: str) -> str | None:
@@ -148,7 +154,9 @@ def observe_now() -> Observation:
 
 def change_seconds(monitor_count: int, call_timeout: float) -> float:
     """Time from the first change to the last observation, if stills and animations mix."""
-    stills = call_timeout * (monitor_count + 1)
+    # Each still can need a look right before it is written, and the look between
+    # the stills and the end of the animations can be repeated once.
+    stills = call_timeout * (2 * monitor_count + 2)
     final = MOTION_QUERY_SECONDS + 2 * call_timeout
     return stills + motion.stop_seconds() + motion.start_seconds(monitor_count) + final
 
