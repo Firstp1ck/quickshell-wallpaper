@@ -2,6 +2,7 @@
 
 ``python3 -m backend.raster`` is that decoder process. It reads one JSON path
 per line and answers each with ``{"size": [w, h]}`` or ``{"error": text}``.
+With ``--gif <path>`` it checks that one GIF instead and exits.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import sys
 import time
 from collections.abc import Iterator
 
-from backend.image_header import ImageHeader, read_image_header
+from backend.image_header import ImageHeader, read_gif_header, read_image_header
 
 MAX_PIXELS = 100_000_000
 RASTER_FORMATS = ("PNG", "JPEG", "WEBP", "BMP")
@@ -71,6 +72,19 @@ def open_raster(path: str) -> Iterator[object]:
             yield image
 
 
+@contextlib.contextmanager
+def open_gif(path: str) -> Iterator[object]:
+    """Open a GIF at its first frame, within the pixel cap and without decoding it."""
+    Image = _pillow_image()
+    with open(path, "rb") as stream:
+        check_pixel_cap(*read_gif_header(stream)[:2])
+        stream.seek(0)
+        with Image.open(stream, formats=("GIF",)) as image:
+            # A frame may reach beyond the size in the header.
+            check_pixel_cap(*image.size)
+            yield image
+
+
 def read_header(path: str) -> ImageHeader:
     """Return the header of an image of any size, without decoding it."""
     with open(path, "rb") as stream:
@@ -95,6 +109,30 @@ def validate_raster_image(canonical_path: str) -> tuple[int, int]:
     except Exception as error:
         name = os.path.basename(canonical_path)
         raise WallpaperValidationError(f"Cannot decode image {name}: {error}") from error
+
+
+def validate_gif(canonical_path: str) -> dict:
+    """Decode the first frame and, if there is one, the second.
+
+    Later frames are not decoded. Raises WallpaperValidationError.
+    """
+    try:
+        with open(canonical_path, "rb") as stream:
+            sample_aspect = read_gif_header(stream)[2]
+        with open_gif(canonical_path) as image:
+            size = image.size
+            image.load()
+            animated = image.is_animated
+            if animated:
+                image.seek(1)
+                check_pixel_cap(*image.size)
+                image.load()
+            return {"size": size, "animated": animated, "sample_aspect": sample_aspect}
+    except WallpaperValidationError:
+        raise
+    except Exception as error:
+        name = os.path.basename(canonical_path)
+        raise WallpaperValidationError(f"Cannot decode GIF {name}: {error}") from error
 
 
 class RasterDecoder:
@@ -181,5 +219,16 @@ def _serve() -> None:
             return
 
 
+def _check_gif(path: str) -> None:
+    try:
+        answer = validate_gif(path)
+    except WallpaperValidationError as error:
+        answer = {"error": str(error)[:MAX_ERROR_CHARS]}
+    print(json.dumps(answer))
+
+
 if __name__ == "__main__":
-    _serve()
+    if len(sys.argv) == 3 and sys.argv[1] == "--gif":
+        _check_gif(sys.argv[2])
+    else:
+        _serve()

@@ -131,6 +131,25 @@ def test_scan_streams_chunks_then_thumbnails(helper, make_image, walls, truncate
     assert not [e for e in helper.seen if e["event"] == "thumb_ready" and "corrupt" in e["path"]]
 
 
+def test_motion_rows_need_an_explicit_request(helper, make_image, walls):
+    make_image("still.png")
+    make_image("loop.gif")
+    (walls / "clip.mp4").write_bytes(b"no video")
+    helper.send("scan", generation=1, folder=str(walls))
+    assert helper.expect("scan_done", generation=1)["total"] == 1
+    helper.send("scan", generation=2, folder=str(walls), include_motion="yes")
+    assert "include_motion" in helper.expect("error", generation=2)["message"]
+    helper.send("scan", generation=2, folder=str(walls), include_motion=True)
+    items = {i["display_name"]: i for i in helper.expect("scan_chunk", generation=2)["items"]}
+    assert items["clip.mp4"]["metadata_state"] == "pending"
+    assert items["loop.gif"]["metadata_state"] == "ready"
+    # Corrupt with ffprobe, unavailable without it.
+    assert helper.expect("media_ready", generation=2)["media_error"]
+    helper.expect("thumb_ready", generation=2, path=items["loop.gif"]["path"], error=None)
+    assert helper.finish() == 0
+    assert "Traceback" not in helper.stderr
+
+
 def test_undecodable_file_names_round_trip(helper, make_image, walls):
     path = make_image("plain.png")
     odd = os.path.join(os.fsencode(walls), b"odd\xff.png")

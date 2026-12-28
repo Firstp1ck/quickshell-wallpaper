@@ -1,21 +1,34 @@
 """Strict checks for docs/protocol.md, used on fixtures and on real helper output."""
 
+import re
+
 NoneType = type(None)
 ID = (str, int, NoneType)
 TEXT = (str, NoneType)
 
-ITEM = {
-    "path": str,
-    "display_name": str,
-    "rel_path": str,
+# Known at once for stills and GIFs; a pending video gets them from media_ready.
+METADATA = {
     "width": int,
     "height": int,
-    "size_bytes": int,
-    "mtime_ns": int,
     "aspect": float,
     "orientation": {"landscape", "portrait", "ultrawide", "unknown"},
     "corrupt": bool,
+    "metadata_state": {"pending", "ready", "unavailable", "corrupt"},
+    "media_error": str,
+    "duration_ms": int,
+    "rotation": int,
+    "mirrored": bool,
+    "sample_aspect": str,
+}
+ITEM = {
+    **METADATA,
+    "path": str,
+    "display_name": str,
+    "rel_path": str,
+    "size_bytes": int,
+    "mtime_ns": int,
     "thumb_url": {""},
+    "media_kind": {"still", "gif", "video"},
 }
 MONITOR = {
     "name": str,
@@ -74,6 +87,7 @@ EVENTS = {
         "unreadable_dirs": int,
     },
     "scan_error": {"generation": int, "folder": str, "error": str},
+    "media_ready": {"generation": int, "path": str, **METADATA},
     "thumb_ready": {"generation": int, "path": str, "thumb_url": str, "error": TEXT},
     "apply_result": {
         "request_id": (str, int),
@@ -116,12 +130,34 @@ def check(value, schema, where):
         assert type(value) in kinds, f"{where}: {value!r}"
 
 
+def check_metadata(fields):
+    state = fields["metadata_state"]
+    assert fields["corrupt"] == (state == "corrupt")
+    assert re.fullmatch(r"[1-9]\d*:[1-9]\d*", fields["sample_aspect"])
+    assert 0 <= fields["rotation"] < 360 and fields["duration_ms"] >= 0
+    if state == "ready":
+        assert fields["width"] > 0 and fields["height"] > 0
+    else:
+        assert (fields["width"], fields["height"], fields["aspect"]) == (0, 0, 0.0)
+        assert fields["orientation"] == "unknown"
+    if state == "pending":
+        assert not fields["media_error"]
+    if state == "unavailable":
+        assert fields["media_error"]
+
+
 def check_event(event):
     name = event.get("event")
     assert name in EVENTS, f"unknown event {name!r}"
     check({k: v for k, v in event.items() if k != "event"}, EVENTS[name], name)
     if name == "scan_chunk":
         assert 1 <= len(event["items"]) <= 50
+        for item in event["items"]:
+            check_metadata(item)
+            assert item["media_kind"] == "video" or item["metadata_state"] != "pending"
+    if name == "media_ready":
+        check_metadata(event)
+        assert event["metadata_state"] != "pending"
     if name == "apply_result":
         assert event["ok"] == (event["error"] is None)
         for result in event["per_monitor"]:

@@ -12,6 +12,7 @@ import functools
 import json
 import os
 import queue
+import select
 import subprocess
 import sys
 import threading
@@ -19,11 +20,25 @@ import time
 import traceback
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import BinaryIO
 
 from backend import hyprpaper
 from backend.hyprpaper import ApplyOutcome, Assignment, Budget, Monitor, Plan, Snapshot
+from backend.media import (
+    CORRUPT,
+    GIF,
+    PENDING,
+    STILL,
+    UNAVAILABLE,
+    VIDEO,
+    CancelledJobError,
+    MediaCache,
+    MediaInfo,
+    file_key,
+    probe_video,
+    render_video_poster,
+)
 from backend.prefs import PrefsStore
 from backend.raster import PROJECT_ROOT, RasterDecoder, WallpaperValidationError
 from backend.scanner import (
@@ -31,17 +46,22 @@ from backend.scanner import (
     WallpaperItem,
     check_folder,
     file_url,
+    media_fields,
     resolve_folder,
     scan_folder,
     shorten_home,
 )
 from backend.theme import ThemeWatcher
-from backend.thumbs import ThumbnailCache
+from backend.thumbs import THUMB_SIZE, ThumbnailCache
 
 PROTOCOL_VERSION = 1
 MAX_UNDO_DEPTH = 50
 THUMB_WORKERS = min(8, max(2, (os.cpu_count() or 4) // 2))
 THUMB_IDLE_REAP_SECONDS = 1.5
+# Each job runs one ffprobe and one ffmpeg, so a folder of videos must not take every core.
+VIDEO_WORKERS = 2
+GIF_POSTER_TIMEOUT = 10.0
+CANCEL_POLL_SECONDS = 0.05
 
 Emit = Callable[[dict], None]
 
@@ -103,6 +123,7 @@ class ThumbJob:
     path: str
     mtime_ns: int
     size_bytes: int
+    kind: str = STILL
 
 
 class _ThumbWorkerProcess:
@@ -113,10 +134,15 @@ class _ThumbWorkerProcess:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[bytes] | None = None
 
-    def render(self, job: ThumbJob) -> tuple[str, str | None]:
+    def render(self, job: ThumbJob, cancelled: threading.Event) -> tuple[str, str | None]:
         payload = (
             json.dumps(
-                {"path": job.path, "mtime_ns": job.mtime_ns, "size_bytes": job.size_bytes},
+                {
+                    "path": job.path,
+                    "mtime_ns": job.mtime_ns,
+                    "size_bytes": job.size_bytes,
+                    "kind": job.kind,
+                },
                 ensure_ascii=True,
             ).encode("ascii")
             + b"\n"
@@ -127,6 +153,9 @@ class _ThumbWorkerProcess:
                 assert proc.stdin is not None and proc.stdout is not None
                 proc.stdin.write(payload)
                 proc.stdin.flush()
+                if job.kind == GIF and not self._answers_in_time(proc, cancelled):
+                    self._stop_locked(kill=True)
+                    return "", "Rendering the GIF preview took too long"
                 line = proc.stdout.readline()
             except OSError as error:
                 self._stop_locked()
@@ -136,6 +165,14 @@ class _ThumbWorkerProcess:
                 return "", "Thumbnail worker exited unexpectedly"
             answer = json.loads(line)
             return answer.get("thumb", ""), answer.get("error")
+
+    @staticmethod
+    def _answers_in_time(proc: subprocess.Popen[bytes], cancelled: threading.Event) -> bool:
+        deadline = time.monotonic() + GIF_POSTER_TIMEOUT
+        while not cancelled.is_set() and time.monotonic() < deadline:
+            if select.select([proc.stdout], [], [], CANCEL_POLL_SECONDS)[0]:
+                return True
+        return False
 
     def stop(self) -> None:
         with self._lock:
@@ -153,10 +190,12 @@ class _ThumbWorkerProcess:
         )
         return self._proc
 
-    def _stop_locked(self) -> None:
+    def _stop_locked(self, kill: bool = False) -> None:
         proc, self._proc = self._proc, None
         if proc is None:
             return
+        if kill:
+            proc.kill()
         with contextlib.suppress(OSError):
             if proc.stdin:
                 proc.stdin.close()
@@ -171,6 +210,179 @@ class _ThumbWorkerProcess:
                 proc.stdout.close()
 
 
+@dataclass(frozen=True)
+class VideoJob:
+    """``info`` is None until the video was probed."""
+
+    path: str
+    poster: str
+    info: MediaInfo | None
+    has_poster: bool = False
+
+
+class VideoPool:
+    """Probes videos and renders their posters, visible ones first.
+
+    Has its own few threads, so slow videos never hold up stills and GIFs. A new
+    generation cancels running jobs, which kills and reaps their tools.
+    """
+
+    def __init__(
+        self,
+        cache: ThumbnailCache,
+        media_cache: MediaCache,
+        gate: GenerationGate,
+        workers: int = VIDEO_WORKERS,
+    ):
+        self._cache = cache
+        self._media_cache = media_cache
+        self._gate = gate
+        self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="video")
+        self._lock = threading.Lock()
+        self._generation: int | None = None
+        self._cancelled = threading.Event()
+        self._pending: dict[str, VideoJob] = {}
+        self._urgent: list[str] = []
+        self._in_flight = 0
+        self._needs_prune = False
+        self._rendered: dict[str, VideoJob] = {}
+
+    def reset(self, generation: int | None) -> None:
+        with self._lock:
+            self._cancelled.set()
+            self._cancelled = threading.Event()
+            self._generation = generation
+            self._pending.clear()
+            self._urgent.clear()
+            self._rendered.clear()
+
+    def enqueue(self, generation: int, items: list[WallpaperItem]) -> None:
+        hits: list[VideoJob] = []
+        with self._lock:
+            if generation != self._generation:
+                return
+            for item in items:
+                if item.corrupt:
+                    continue
+                poster = self._cache.path_for(item.path, item.mtime_ns, item.size_bytes, VIDEO)
+                # A poster outlives the helper but its metadata does not, so a hit may still need a probe.
+                has_poster = os.path.exists(poster)
+                pending = item.metadata_state == PENDING
+                info = None if pending else self._known(item.path)
+                job = VideoJob(item.path, poster, info, has_poster)
+                if has_poster:
+                    self._cache.touch_if_stale(poster)
+                    hits.append(job)
+                    if info:
+                        self._rendered[item.path] = job
+                        continue
+                self._pending[item.path] = job
+                self._executor.submit(self._run_next)
+        for job in hits:
+            self._emit_thumb(generation, job.path, file_url(job.poster), None)
+
+    def prioritize(self, generation: int, paths: list[str]) -> None:
+        with self._lock:
+            if generation != self._generation:
+                return
+            for path in paths:
+                job = self._rendered.get(path)
+                if job and not os.path.exists(job.poster):
+                    del self._rendered[path]
+                    self._pending[path] = replace(job, has_poster=False)
+                    self._executor.submit(self._run_next)
+            self._urgent = list(reversed(paths))
+
+    def shutdown(self) -> None:
+        self.reset(None)
+        self._executor.shutdown(wait=True, cancel_futures=True)
+
+    def _known(self, path: str) -> MediaInfo | None:
+        try:
+            return self._media_cache.get(file_key(path, os.stat(path)))
+        except OSError:
+            return None
+
+    def _take(self) -> tuple[int, VideoJob, threading.Event] | None:
+        with self._lock:
+            if self._generation is None or not self._pending:
+                return None
+            job = None
+            while self._urgent and job is None:
+                job = self._pending.pop(self._urgent.pop(), None)
+            if job is None:
+                job = self._pending.pop(next(iter(self._pending)))
+            self._in_flight += 1
+            return self._generation, job, self._cancelled
+
+    def _run_next(self) -> None:
+        taken = self._take()
+        if taken is None:
+            return
+        generation, job, cancelled = taken
+        try:
+            self._run(generation, job, cancelled.is_set)
+        except CancelledJobError:
+            pass
+        finally:
+            with self._lock:
+                self._in_flight -= 1
+                prune = self._needs_prune and not self._pending and not self._in_flight
+                if prune:
+                    self._needs_prune = False
+            if prune:
+                self._cache.prune()
+
+    def _run(self, generation: int, job: VideoJob, is_cancelled: Callable[[], bool]) -> None:
+        info = job.info
+        if info is None:
+            info = self._probe(job.path, is_cancelled)
+            self._gate.emit(
+                generation, {"event": "media_ready", "path": job.path, **media_fields(info)}
+            )
+        if info.state == CORRUPT:
+            return
+        error = None
+        if not job.has_poster:
+            try:
+                if not info.playable:
+                    raise RuntimeError(info.error)
+                jpeg = render_video_poster(job.path, info, THUMB_SIZE, is_cancelled=is_cancelled)
+                self._cache.store(job.poster, jpeg)
+            except CancelledJobError:
+                raise
+            # A full disk or a damaged frame must not affect the other videos.
+            except Exception as failure:
+                error = str(failure) or type(failure).__name__
+        with self._lock:
+            if generation == self._generation and error is None:
+                self._rendered[job.path] = replace(job, info=info, has_poster=True)
+            self._needs_prune |= error is None and not job.has_poster
+        if not job.has_poster:
+            self._emit_thumb(generation, job.path, "" if error else file_url(job.poster), error)
+
+    def _probe(self, path: str, is_cancelled: Callable[[], bool]) -> MediaInfo:
+        try:
+            # Taken before the probe, so a file replaced meanwhile gets a new key and a new probe.
+            key = file_key(path, os.stat(path))
+            info = self._media_cache.get(key) or probe_video(path, is_cancelled=is_cancelled)
+        except CancelledJobError:
+            raise
+        except OSError as error:
+            return MediaInfo(UNAVAILABLE, error=f"Cannot open the video: {error.strerror}")
+        # Every pending row needs an answer, also when a tool reports something unforeseen.
+        except Exception as error:
+            traceback.print_exc()
+            return MediaInfo(UNAVAILABLE, error=f"Cannot check the video: {error}")
+        self._media_cache.put(key, info)
+        return info
+
+    def _emit_thumb(self, generation: int, path: str, url: str, error: str | None) -> None:
+        self._gate.emit(
+            generation, {"event": "thumb_ready", "path": path, "thumb_url": url, "error": error}
+        )
+
+
 class ThumbnailPool:
     """Renders thumbnails of the current generation, visible ones first.
 
@@ -183,6 +395,9 @@ class ThumbnailPool:
     def __init__(self, cache: ThumbnailCache, gate: GenerationGate, workers: int = THUMB_WORKERS):
         self._cache = cache
         self._gate = gate
+        self.media_cache = MediaCache()
+        self._videos = VideoPool(cache, self.media_cache, gate)
+        self._cancelled = threading.Event()
         self._use_subprocesses = isinstance(cache, ThumbnailCache)
         self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="thumb")
         self._lock = threading.Lock()
@@ -202,7 +417,10 @@ class ThumbnailPool:
     def reset(self, generation: int | None) -> None:
         """Drop all queued work and accept only ``generation`` from now on."""
         existing = self._cache.lookup_existing() if (self._use_subprocesses and generation is not None) else {}
+        self._videos.reset(generation)
         with self._lock:
+            self._cancelled.set()
+            self._cancelled = threading.Event()
             self._generation = generation
             self._pending.clear()
             self._urgent.clear()
@@ -217,16 +435,21 @@ class ThumbnailPool:
             self._schedule_reap()
 
     def enqueue(self, generation: int, items: list[WallpaperItem]) -> None:
+        videos = [item for item in items if item.media_kind == VIDEO]
+        if videos:
+            self._videos.enqueue(generation, videos)
         hits: list[tuple[ThumbJob, str]] = []
         with self._lock:
             if generation != self._generation:
                 return
             for item in items:
-                if item.corrupt:
+                if item.corrupt or item.media_kind == VIDEO:
                     continue
-                job = ThumbJob(item.path, item.mtime_ns, item.size_bytes)
+                job = ThumbJob(item.path, item.mtime_ns, item.size_bytes, item.media_kind)
                 if self._use_subprocesses:
-                    name = self._cache.filename_for(item.path, item.mtime_ns, item.size_bytes)
+                    name = self._cache.filename_for(
+                        item.path, item.mtime_ns, item.size_bytes, item.media_kind
+                    )
                     if name in self._existing:
                         target = os.path.join(self._cache.directory, name)
                         try:
@@ -251,6 +474,7 @@ class ThumbnailPool:
 
     def prioritize(self, generation: int, paths: list[str]) -> None:
         """Render these next, including finished ones whose file was evicted."""
+        self._videos.prioritize(generation, paths)
         requeued = False
         with self._lock:
             if generation != self._generation:
@@ -277,6 +501,7 @@ class ThumbnailPool:
 
     def shutdown(self) -> None:
         self.reset(None)
+        self._videos.shutdown()
         self._executor.shutdown(wait=True, cancel_futures=True)
         self._reap_idle_workers()
 
@@ -311,7 +536,7 @@ class ThumbnailPool:
             self._reap_timer = timer
             timer.start()
 
-    def _take(self) -> tuple[int, ThumbJob] | None:
+    def _take(self) -> tuple[int, ThumbJob, threading.Event] | None:
         with self._lock:
             if self._generation is None or not self._pending:
                 return None
@@ -319,9 +544,10 @@ class ThumbnailPool:
                 job = self._pending.pop(self._urgent.pop(), None)
                 if job:
                     self._in_flight += 1
-                    return self._generation, job
+                    return self._generation, job, self._cancelled
             self._in_flight += 1
-            return self._generation, self._pending.pop(next(iter(self._pending)))
+            job = self._pending.pop(next(iter(self._pending)))
+            return self._generation, job, self._cancelled
 
     def _run_next(self) -> None:
         # Each submission only stands for "one more job"; which job is decided
@@ -329,11 +555,11 @@ class ThumbnailPool:
         taken = self._take()
         if taken is None:
             return
-        generation, job = taken
+        generation, job, cancelled = taken
         thumbnail, url, error = "", "", None
         try:
             if self._use_subprocesses:
-                thumbnail, error = self._get_worker().render(job)
+                thumbnail, error = self._get_worker().render(job, cancelled)
                 if thumbnail and not error:
                     url = file_url(thumbnail)
             else:
@@ -364,6 +590,7 @@ class ScanJob:
     generation: int
     folder: str
     subfolders: bool
+    include_motion: bool = False
     cancelled: threading.Event = field(default_factory=threading.Event)
 
 
@@ -439,6 +666,8 @@ class ScanWorker:
                 emit_chunk,
                 job.cancelled.is_set,
                 metadata_cache=self._metadata_cache,
+                include_motion=job.include_motion,
+                media_cache=self._thumbs.media_cache,
             )
             if summary is not None:
                 emit("scan_done", folder=folder, **summary.to_dict())
@@ -676,10 +905,11 @@ class Helper:
         prefs = self._prefs.data
         folder = _field(request, "folder", str, None) or resolve_folder(prefs["folder"])
         subfolders = _field(request, "subfolders", bool, prefs["subfolders"])
+        include_motion = _field(request, "include_motion", bool, False)
         self._generation = generation
         self._gate.switch_to(generation)
         self._thumbs.reset(generation)
-        self._scans.submit(ScanJob(generation, folder, subfolders))
+        self._scans.submit(ScanJob(generation, folder, subfolders, include_motion))
 
     def _prioritize(self, request: dict) -> None:
         self._thumbs.prioritize(_field(request, "generation", int), _paths(request, "paths"))

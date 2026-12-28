@@ -16,7 +16,7 @@ python3 -u -B -m backend.helper
 
 | Key | Used by | Rule |
 | --- | --- | --- |
-| `generation` | `scan`, `prioritize`, `scan_*`, `thumb_ready` | Integer chosen by the picker. Each `scan` needs a value greater than the previous one, starting at 0 or higher. A new scan cancels the old one. Drop events from any other generation, because one may already be in the pipe. |
+| `generation` | `scan`, `prioritize`, `scan_*`, `media_ready`, `thumb_ready` | Integer chosen by the picker. Each `scan` needs a value greater than the previous one, starting at 0 or higher. A new scan cancels the old one. Drop events from any other generation, because one may already be in the pipe. |
 | `request_id` | `apply`, `random`, `shuffle`, `undo`, `apply_result` | String or integer, echoed back. These requests run one after another and are never cancelled by a scan. |
 | `id` | `init`, `open`, `refresh`, `set_prefs`, `toggle_favorite` | Optional string or integer, echoed in the answering `state`, `prefs_updated` or `error`. |
 
@@ -29,8 +29,8 @@ python3 -u -B -m backend.helper
 | `cmd` | Fields | Answer |
 | --- | --- | --- |
 | `init`, `open`, `refresh` | `id?` | `state`. The three are equivalent and re-query monitors and active wallpapers. None starts a scan. |
-| `scan` | `generation`, `folder?`, `subfolders?` | `scan_start`, any number of `scan_chunk`, then `scan_done`; or `scan_error`. Without `folder` the default folder chain is used, without `subfolders` the preference. |
-| `prioritize` | `generation`, `paths` | None. Renders these thumbnails next, in this order. Replaces the previous list. Send only paths that already arrived in a `scan_chunk`. A finished thumbnail whose cache file was evicted is rendered again and answered with another `thumb_ready`; one whose file still exists is not. |
+| `scan` | `generation`, `folder?`, `subfolders?`, `include_motion?` | `scan_start`, any number of `scan_chunk`, then `scan_done`; or `scan_error`. Without `folder` the default folder chain is used, without `subfolders` the preference. GIFs and videos are listed only with `include_motion: true`; the default is `false`. |
+| `prioritize` | `generation`, `paths` | None. Renders these thumbnails and probes these videos next, in this order. Replaces the previous list. Send only paths that already arrived in a `scan_chunk`. A finished thumbnail whose cache file was evicted is rendered again and answered with another `thumb_ready`; one whose file still exists is not. |
 | `apply` | `request_id`, `target`, `path`, `fit_mode` | `apply_result` |
 | `random` | `request_id`, `target`, `candidates`, `fit_mode` | `apply_result`. One wallpaper for the whole target, avoiding what is already shown when possible. Undecodable candidates are skipped until a usable one is found or the time limit is reached; `error` says which of the two ended an unsuccessful search. |
 | `shuffle` | `request_id`, `candidates`, `fit_mode` | `apply_result`. A different wallpaper per connected monitor while there are enough. Skips undecodable candidates like `random`. If time runs out after at least one was found, those are applied and `summary` says so. |
@@ -72,26 +72,41 @@ All carry `generation`.
 
 - `scan_start`: `folder` (absolute), `display_dir` (home shortened to `~`), `subfolders`.
 - `scan_chunk`: `items`, at most 50.
-- `scan_done`: `folder`, `total`, `corrupt`, `duplicates` (skipped files with an already listed canonical path), `unreadable_dirs`.
+- `scan_done`: `folder`, `total`, `corrupt` (as known so far, so it leaves out videos whose `media_ready` is still to come), `duplicates` (skipped files with an already listed canonical path), `unreadable_dirs`.
 - `scan_error`: `folder`, `error`. It normally replaces `scan_start`. If the folder disappears while it is being read, it can follow `scan_start` instead of `scan_done`.
 
 | Item field | Type | Meaning |
 | --- | --- | --- |
 | `path` | string | Canonical path, unique within a generation |
 | `display_name`, `rel_path` | string | File name, and path relative to `folder` |
-| `width`, `height` | integer | Displayed size with EXIF rotation applied; 0 if corrupt |
+| `width`, `height` | integer | Displayed size with EXIF rotation applied, for videos also stream rotation and pixel aspect; 0 unless `metadata_state` is `"ready"` |
 | `size_bytes` | integer | |
 | `mtime_ns` | integer | Exceeds JavaScript's exact integer range. Use it for sorting only |
-| `aspect` | number | `width / height`, 4 decimals; 0 if corrupt |
-| `orientation` | string | `"ultrawide"` (aspect ≥ 2.1), `"landscape"` (≥ 1, so square images count as landscape), `"portrait"`, or `"unknown"` if corrupt |
-| `corrupt` | boolean | The header is unreadable. No `thumb_ready` follows |
+| `aspect` | number | `width / height`, 4 decimals; 0 if the size is 0 |
+| `orientation` | string | `"ultrawide"` (aspect ≥ 2.1), `"landscape"` (≥ 1, so square images count as landscape), `"portrait"`, or `"unknown"` if the size is 0 |
+| `corrupt` | boolean | Same as `metadata_state` being `"corrupt"`. No `thumb_ready` follows |
 | `thumb_url` | string | Always `""` in version 1. `thumb_ready` supplies it. A string, so the `ListModel` role keeps its type |
+| `media_kind` | string | `"still"`, `"gif"` or `"video"` (`.mp4`, `.webm`, `.mkv`, `.mov`), from the file name |
+| `metadata_state` | string | `"pending"`: a video that was not probed yet, `media_ready` follows. `"ready"`. `"unavailable"`: the file could not be checked, which says nothing about it. `"corrupt"`: unusable, also for a video file without a video stream |
+| `media_error` | string | Why a GIF or video must not be played, ready to display; `""` if nothing is known against it. Always `""` for stills. Can be set when `"ready"`, for a video with too many pixels |
+| `duration_ms` | integer | 0 if unknown, and always for stills and GIFs |
+| `rotation` | integer | Clockwise degrees a player must turn the video; `width` and `height` already include it. 0 for GIFs, and for stills, where EXIF rotation is not reported |
+| `mirrored` | boolean | The video's display matrix also flips the picture |
+| `sample_aspect` | string | Pixel aspect of a GIF or video, `"1:1"` for square or unknown. For a GIF `width` and `height` are as stored, because image viewers ignore this hint |
 
-Only headers are read here. A file with damaged pixel data is not marked `corrupt`; its `thumb_ready` carries an `error`.
+Only headers are read here. A still or GIF with damaged pixel data is not marked `corrupt`; its `thumb_ready` carries an `error`.
+
+A GIF or video is a candidate for playback when `metadata_state` is `"ready"` and `media_error` is `""`. Whether the renderer supports its `rotation`, `mirrored` and `sample_aspect` is a separate decision. A missing thumbnail does not matter for playback.
+
+### `media_ready`
+
+`generation`, `path`, and the item fields `width`, `height`, `aspect`, `orientation`, `corrupt`, `metadata_state`, `media_error`, `duration_ms`, `rotation`, `mirrored` and `sample_aspect` with their final values. Sent once for each item that was `"pending"`, unless the generation ends first. It may arrive after `scan_done`.
+
+Videos are probed with the optional host tool `ffprobe`, which also decodes the start of the video stream; damage further in stays unnoticed. Cover art does not count as a video stream. Videos above 36 megapixels are refused. Two videos are handled at a time, with limits of 8 s for the probe and 10 s for the poster. Without `ffprobe`, or when the probe takes too long, the state is `"unavailable"`; a new scan tries again. The helper remembers `"ready"` and `"corrupt"` results while it runs, so a later scan delivers them in the item and sends no `media_ready`.
 
 ### `thumb_ready`
 
-`generation`, `path`, `thumb_url` (percent-encoded `file://` URL, `""` on failure), `error` (string or null). Follows the chunk that contains the item and may arrive after `scan_done`. Thumbnails are 480×270 and cropped to fill. An evicted thumbnail that was rendered again arrives with the same `thumb_url` as before, so the picker has to reload it explicitly.
+`generation`, `path`, `thumb_url` (percent-encoded `file://` URL, `""` on failure), `error` (string or null). Follows the chunk that contains the item and may arrive after `scan_done`. Thumbnails are 480×270 and cropped to fill. For GIFs and videos they show the first frame; video posters need `ffprobe` and `ffmpeg`. A cached poster may be announced before the `media_ready` of its video; otherwise `media_ready` comes first. An evicted thumbnail that was rendered again arrives with the same `thumb_url` as before, so the picker has to reload it explicitly.
 
 ### `apply_result`
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import struct
 import zlib
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import BinaryIO
 
 MAX_EXIF_BYTES = 1024 * 1024
@@ -56,6 +57,24 @@ def read_image_header(stream: BinaryIO) -> ImageHeader | None:
         return None
     finally:
         stream.seek(0)
+
+
+def read_gif_header(stream: BinaryIO) -> tuple[int, int, str]:
+    """Return a GIF's stored width, height and pixel aspect such as ``"1:1"``.
+
+    Separate from read_image_header() because hyprpaper cannot show a GIF, so a
+    GIF with a still image's name must not pass as one.
+    """
+    start = stream.read(13)
+    if len(start) != 13 or start[:6] not in (b"GIF87a", b"GIF89a"):
+        raise ImageHeaderError("GIF header is damaged")
+    width, height = struct.unpack("<HH", start[6:10])
+    if not width or not height:
+        raise ImageHeaderError("GIF has no size")
+    if not start[12]:
+        return width, height, "1:1"
+    ratio = Fraction(start[12] + 15, 64)
+    return width, height, f"{ratio.numerator}:{ratio.denominator}"
 
 
 def _read_png(stream: BinaryIO) -> ImageHeader | None:

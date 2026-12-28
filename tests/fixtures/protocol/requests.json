@@ -19,7 +19,8 @@
     "cmd": "scan",
     "generation": 3,
     "folder": "/home/user/Pictures/Wallpapers",
-    "subfolders": true
+    "subfolders": true,
+    "include_motion": true
   },
   {
     "cmd": "prioritize",

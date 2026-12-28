@@ -1,7 +1,7 @@
 """On-disk thumbnail cache and short-lived thumbnail worker process.
 
 Running ``python3 -B -u -m backend.thumbs --worker <cache_dir>`` serves
-newline-delimited JSON requests ``{"path", "mtime_ns", "size_bytes"}`` and
+newline-delimited JSON requests ``{"path", "mtime_ns", "size_bytes", "kind"}`` and
 answers ``{"thumb", "error"}`` until stdin closes, letting the parent helper
 keep Pillow's decode heap outside its long-lived process.
 """
@@ -15,8 +15,13 @@ import os
 import sys
 import tempfile
 import time
+from collections.abc import Callable
+from typing import BinaryIO
+
+from backend.media import GIF, STILL
 
 THUMB_VERSION = 1
+POSTER_VERSION = 1
 THUMB_SIZE = (480, 270)
 JPEG_QUALITY = 82
 BACKGROUND = (17, 17, 27)
@@ -39,13 +44,16 @@ class ThumbnailCache:
         self.directory = directory or default_cache_dir()
         self.max_bytes = max_bytes
 
-    def filename_for(self, canonical_path: str, mtime_ns: int, size: int) -> str:
+    def filename_for(
+        self, canonical_path: str, mtime_ns: int, size: int, kind: str = STILL
+    ) -> str:
         width, height = THUMB_SIZE
-        key = f"v{THUMB_VERSION}|{canonical_path}|{mtime_ns}|{size}|{width}x{height}"
+        version = f"v{THUMB_VERSION}" if kind == STILL else f"{kind}-v{POSTER_VERSION}"
+        key = f"{version}|{canonical_path}|{mtime_ns}|{size}|{width}x{height}"
         return hashlib.sha256(os.fsencode(key)).hexdigest() + ".jpg"
 
-    def path_for(self, canonical_path: str, mtime_ns: int, size: int) -> str:
-        return os.path.join(self.directory, self.filename_for(canonical_path, mtime_ns, size))
+    def path_for(self, canonical_path: str, mtime_ns: int, size: int, kind: str = STILL) -> str:
+        return os.path.join(self.directory, self.filename_for(canonical_path, mtime_ns, size, kind))
 
     def lookup_existing(self) -> dict[str, float]:
         """Snapshot existing thumbnail filenames -> mtime in one directory scan."""
@@ -73,9 +81,11 @@ class ThumbnailCache:
             with contextlib.suppress(OSError):
                 os.utime(target)
 
-    def get_or_create(self, canonical_path: str, mtime_ns: int, size: int) -> str:
-        """Return the thumbnail path. Raises if the image cannot be decoded."""
-        target = self.path_for(canonical_path, mtime_ns, size)
+    def get_or_create(
+        self, canonical_path: str, mtime_ns: int, size: int, kind: str = STILL
+    ) -> str:
+        """Return the thumbnail path of a still or GIF. Raises if it cannot be decoded."""
+        target = self.path_for(canonical_path, mtime_ns, size, kind)
         try:
             info = os.stat(target)
             # prune() evicts by mtime; throttle touches to avoid write churn on every open.
@@ -85,18 +95,27 @@ class ThumbnailCache:
             return target
         except FileNotFoundError:
             pass
-        thumbnail = render_thumbnail(canonical_path)
+        thumbnail = (render_gif_poster if kind == GIF else render_thumbnail)(canonical_path)
+        self._write(
+            target, lambda stream: thumbnail.save(stream, format="JPEG", quality=JPEG_QUALITY)
+        )
+        return target
+
+    def store(self, target: str, jpeg: bytes) -> None:
+        """Save a finished poster under a path from path_for()."""
+        self._write(target, lambda stream: stream.write(jpeg))
+
+    def _write(self, target: str, save: Callable[[BinaryIO], object]) -> None:
         os.makedirs(self.directory, mode=0o700, exist_ok=True)
         fd, temporary = tempfile.mkstemp(dir=self.directory, suffix=TEMP_SUFFIX)
         try:
             with os.fdopen(fd, "wb") as stream:
-                thumbnail.save(stream, format="JPEG", quality=JPEG_QUALITY)
+                save(stream)
             os.replace(temporary, target)
         except BaseException:
             with contextlib.suppress(OSError):
                 os.unlink(temporary)
             raise
-        return target
 
     def prune(self) -> int:
         """Delete the least recently used thumbnails; returns how many."""
@@ -161,31 +180,43 @@ def render_thumbnail(path: str):
     Uses JPEG draft() + reducing_gap=3.0 box pre-reduction and applies EXIF
     transposition after shrinking to THUMB_SIZE rather than copying full-res pixels.
     """
-    from PIL import Image
-
     from backend.raster import open_raster
 
     with open_raster(path) as image:
-        orientation = 1
-        with contextlib.suppress(Exception):
-            orientation = image.getexif().get(0x0112, 1)
-        # A square request keeps enough pixels when EXIF rotation swaps the axes later.
-        image.draft("RGB", (max(THUMB_SIZE), max(THUMB_SIZE)))
-        image.load()
-        target_size = (THUMB_SIZE[1], THUMB_SIZE[0]) if orientation in (5, 6, 7, 8) else THUMB_SIZE
-        box = _center_crop_box(image.width, image.height, target_size[0], target_size[1])
-        if image.has_transparency_data:
-            resized = image.convert("RGBA").resize(
-                target_size, Image.Resampling.LANCZOS, box=box, reducing_gap=REDUCING_GAP
-            )
-            resized = _apply_exif_transpose(resized, orientation)
-            canvas = Image.new("RGB", THUMB_SIZE, BACKGROUND)
-            canvas.paste(resized, mask=resized.getchannel("A"))
-            return canvas
-        resized = _to_rgb(image).resize(
+        return _shrink(image)
+
+
+def render_gif_poster(path: str):
+    """Like render_thumbnail(), for the first frame of a GIF."""
+    from backend.raster import open_gif
+
+    with open_gif(path) as image:
+        return _shrink(image)
+
+
+def _shrink(image):
+    from PIL import Image
+
+    orientation = 1
+    with contextlib.suppress(Exception):
+        orientation = image.getexif().get(0x0112, 1)
+    # A square request keeps enough pixels when EXIF rotation swaps the axes later.
+    image.draft("RGB", (max(THUMB_SIZE), max(THUMB_SIZE)))
+    image.load()
+    target_size = (THUMB_SIZE[1], THUMB_SIZE[0]) if orientation in (5, 6, 7, 8) else THUMB_SIZE
+    box = _center_crop_box(image.width, image.height, target_size[0], target_size[1])
+    if image.has_transparency_data:
+        resized = image.convert("RGBA").resize(
             target_size, Image.Resampling.LANCZOS, box=box, reducing_gap=REDUCING_GAP
         )
-        return _apply_exif_transpose(resized, orientation)
+        resized = _apply_exif_transpose(resized, orientation)
+        canvas = Image.new("RGB", THUMB_SIZE, BACKGROUND)
+        canvas.paste(resized, mask=resized.getchannel("A"))
+        return canvas
+    resized = _to_rgb(image).resize(
+        target_size, Image.Resampling.LANCZOS, box=box, reducing_gap=REDUCING_GAP
+    )
+    return _apply_exif_transpose(resized, orientation)
 
 
 def _to_rgb(image):
@@ -204,7 +235,7 @@ def _serve_worker(cache_dir: str) -> None:
             continue
         try:
             req = json.loads(line)
-            thumb = cache.get_or_create(req["path"], req["mtime_ns"], req["size_bytes"])
+            thumb = cache.get_or_create(req["path"], req["mtime_ns"], req["size_bytes"], req["kind"])
             answer = {"thumb": thumb, "error": None}
         except Exception as failure:
             answer = {"thumb": "", "error": str(failure) or type(failure).__name__}
