@@ -462,17 +462,22 @@ def _parse_animations(items: list[dict]) -> dict[str, MotionAssignment]:
 
 
 def _complete(before: MotionStatus, reply: dict) -> MotionStatus:
-    """Replace a failed look before a change by what the reply says was playing.
+    """Correct a look before a change, where it was in doubt, by what the reply says was playing.
 
-    Supervisors before this field do not say it, so then it stays unknown.
+    Supervisors before this field do not say it, so then the look stays as it was.
     """
-    if before.known or "previous" not in reply:
+    if "previous" not in reply:
         return before
     try:
-        # Covers only what the change concerned.
-        return MotionStatus(_parse_animations(reply["previous"]), complete=False)
+        previous = _parse_animations(reply["previous"])
     except (KeyError, TypeError, ValueError, AttributeError):
         return before
+    if before.running is None:
+        # Covers only what the change concerned.
+        return MotionStatus(previous, complete=False)
+    # There the look can name a candidate that was never accepted but could not be removed.
+    settled = {m: item for m, item in before.running.items() if m not in before.unsettled}
+    return replace(before, running=previous | settled)
 
 
 # Supervisor -----------------------------------------------------------------

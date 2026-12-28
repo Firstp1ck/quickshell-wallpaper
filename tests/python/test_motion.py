@@ -383,6 +383,24 @@ def test_a_look_that_was_answered_counts_more_than_the_reply(protocol_1):
     assert stop_dp_1().previous.path == "/a.gif"
 
 
+@pytest.mark.parametrize(
+    ("previous", "path"),
+    [(None, "/stuck.gif"), ("x", "/stuck.gif"), ([], None), ([PREVIOUS], "/a.gif")],
+    ids=str,
+)
+def test_the_reply_counts_more_than_a_look_at_an_unsettled_monitor(
+    protocol_1, monkeypatch, previous, path
+):
+    stuck = MotionAssignment("/stuck.gif", "gif", "cover")
+    look = MotionStatus({"DP-1": stuck}, unsettled={"DP-1": "still being removed"})
+    monkeypatch.setattr(motion, "_status", lambda *args, **kwargs: look)
+    if previous is not None:
+        protocol_1["extra"] = {"previous": previous}
+    result = stop_dp_1()
+    assert result.status == "confirmed"
+    assert (result.previous and result.previous.path) == path
+
+
 def test_a_lost_look_and_a_lost_reply_leave_it_unknown(protocol_1, lost_look):
     protocol_1.update(answers_stop=False, extra={"previous": [PREVIOUS]})
     batch = stop_motion(None, time.monotonic() + 9)

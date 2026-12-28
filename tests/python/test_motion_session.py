@@ -134,3 +134,49 @@ def test_stop_all_without_a_look_remembers_a_disconnected_monitor(
     assert "Stopped the animation on eDP-1 (not connected)" in outcome.summary()
     fake.set(monitors=monitors)
     assert session.undo().ok and desk.names() == {"eDP-1": "g.gif"}
+
+
+def release_during_stop(desk, monkeypatch):  # noqa: F811
+    """Let layers that outlived their process go once the next stop is asked for."""
+    exchange = motion._exchange
+
+    def releasing(session, message, deadline):
+        if message["op"] == "stop":
+            desk.compositor.released.set()
+        return exchange(session, message, deadline)
+
+    monkeypatch.setattr(motion, "_exchange", releasing)
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_a_candidate_that_was_never_accepted_does_not_return_on_undo(
+    desk, wallpapers, monkeypatch, accepted  # noqa: F811
+):
+    session = ApplySession()
+    if accepted:
+        assert ApplySession().apply("DP-1", wallpapers["g"], "contain").ok
+    desk.compositor.released.clear()
+    assert not desk.start(DP_1="everywhere.gif").ok
+    assert desk.names() == {"DP-1": "g.gif" if accepted else "everywhere.gif"}
+    assert "DP-1" in motion.motion_status().unsettled
+    release_during_stop(desk, monkeypatch)
+    outcome = session.stop_animation("all")
+    assert outcome.ok and desk.names() == {}, outcome.error_text()
+    assert session.undo_depth == accepted
+    if accepted:
+        outcome = session.undo()
+        assert outcome.ok and desk.names() == {"DP-1": "g.gif"}, outcome.error_text()
+
+
+def test_a_stop_that_succeeds_only_when_repeated_can_be_undone(
+    desk, wallpapers, monkeypatch  # noqa: F811
+):
+    session = ApplySession()
+    assert ApplySession().apply("DP-1", wallpapers["g"], "contain").ok
+    desk.compositor.released.clear()
+    assert not session.stop_animation("DP-1").ok and session.undo_depth == 0
+    release_during_stop(desk, monkeypatch)
+    outcome = session.stop_animation("DP-1")
+    assert outcome.ok and session.undo_depth == 1, outcome.error_text()
+    outcome = session.undo()
+    assert outcome.ok and desk.names() == {"DP-1": "g.gif"}, outcome.error_text()

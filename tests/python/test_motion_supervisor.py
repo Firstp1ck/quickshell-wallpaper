@@ -533,7 +533,7 @@ def test_stop_names_what_it_ended(desk):
     assert ask_to_stop(desk, monitors=None)["previous"] == []
 
 
-def test_stop_does_not_name_what_was_ending_already(desk):
+def test_stop_names_what_an_earlier_stop_left_but_no_failed_candidate(desk):
     desk.compositor.released.clear()
     # A candidate that was never accepted, and one that an earlier stop could not remove.
     assert not desk.start(DP_1="everywhere.gif").ok
@@ -541,7 +541,7 @@ def test_stop_does_not_name_what_was_ending_already(desk):
     assert desk.start(DP_2="b.gif").ok
     assert not desk.stop("DP-2").ok
     assert set(desk.names()) == {"DP-1", "DP-2"}
-    assert ask_to_stop(desk, monitors=None)["previous"] == []
+    assert [item["monitor"] for item in ask_to_stop(desk, monitors=None)["previous"]] == ["DP-2"]
     desk.compositor.released.set()
 
 

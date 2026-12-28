@@ -571,11 +571,15 @@ class Supervisor:
             return await self.report({}) | {"previous": previous}
 
     def playing(self, monitors: Collection[str]) -> list[dict[str, str]]:
-        """What was accepted on these monitors and is not ending already."""
+        """What was accepted on these monitors and did not end by itself.
+
+        Includes what an earlier stop could not remove. That stop changed nothing that
+        could be undone, so the one that succeeds has to name it.
+        """
         return [
             {name: getattr(renderer, name) for name in ("monitor", "path", "kind", "fit_mode")}
             for monitor, renderer in self.running.items()
-            if monitor in monitors and renderer.retiring is None
+            if monitor in monitors and not renderer.failure
         ]
 
     async def report(self, errors: dict[str, str]) -> dict:
