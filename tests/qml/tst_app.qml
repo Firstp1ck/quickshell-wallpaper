@@ -787,6 +787,136 @@ TestCase {
         wait(50)
         compare(find("gridView").contentY, position)
     }
+    // Reads the same folder again after ocean.mp4 changed, so that it has to be checked again.
+    function rescanOcean(gone = false) {
+        app.refresh()
+        for (const event of stage.fixture("scan_media")) {
+            if (event.items) event.items = event.items.filter(each => !gone || each.display_name !== "ocean.mp4")
+            for (const item of event.items ?? []) if (item.display_name === "ocean.mp4")
+                Object.assign(item, {metadata_state: "pending", width: 0, height: 0, aspect: 0, orientation: "unknown",
+                                     duration_ms: 0, mtime_ns: item.mtime_ns + 1})
+            app.receive(Object.assign(event, {generation: app.generation}))
+        }
+    }
+    function oceanReady(change) {
+        app.receive(Object.assign({event: "media_ready", generation: app.generation, path: base + "ocean.mp4", width: 3840,
+            height: 2160, aspect: 16 / 9, orientation: "landscape", corrupt: false, metadata_state: "ready", media_error: "",
+            duration_ms: 12000, rotation: 0, mirrored: false, sample_aspect: "1:1"}, change))
+    }
+    function test_rescan_keeps_the_highlighted_video_while_it_is_checked() {
+        stage.openMedia()
+        app.orientation = "landscape"
+        stage.choose("ocean.mp4")
+        const names = stage.names(), tile = stage.tile("ocean.mp4")
+        rescanOcean()
+        compare(stage.names(), names)
+        compare(stage.tile("ocean.mp4"), tile)
+        compare(current(), "ocean.mp4")
+        verify(!find("apply").enabled)
+        keyClick(Qt.Key_Return)
+        compare(stage.count("apply"), 0)
+        verify(app.status.includes("still being checked"))
+        rescanOcean() // once more before the answer
+        compare(current(), "ocean.mp4")
+        oceanReady()
+        compare(stage.names(), names)
+        compare(current(), "ocean.mp4")
+        keyClick(Qt.Key_Return)
+        compare(stage.count("apply"), 1)
+        compare(stage.last("apply").path, base + "ocean.mp4")
+    }
+    function test_rescan_hides_the_video_once_it_does_not_match_data() {
+        return [{tag: "portrait", change: {width: 1080, height: 1920, aspect: 9 / 16, orientation: "portrait"}},
+                {tag: "corrupt", change: {width: 0, height: 0, aspect: 0, orientation: "unknown", corrupt: true, metadata_state: "corrupt"}},
+                {tag: "unavailable", change: {width: 0, height: 0, aspect: 0, orientation: "unknown", metadata_state: "unavailable"}}]
+    }
+    function test_rescan_hides_the_video_once_it_does_not_match(data) {
+        stage.openMedia()
+        app.orientation = "landscape"
+        stage.choose("ocean.mp4")
+        rescanOcean()
+        oceanReady(data.change)
+        compare(stage.names(), ["forest.jpg", "poster.gif", "rain.gif"])
+        compare(current(), "forest.jpg")
+        rescanOcean()
+        compare(stage.names(), ["forest.jpg", "poster.gif", "rain.gif"], "not held again")
+    }
+    function test_rescan_drops_a_checked_video_that_is_gone() {
+        stage.openMedia()
+        app.orientation = "landscape"
+        stage.choose("ocean.mp4")
+        rescanOcean()
+        rescanOcean(true)
+        compare(stage.names(), ["forest.jpg", "poster.gif", "rain.gif"])
+        compare(current(), "forest.jpg")
+    }
+    function test_rescan_respects_a_new_selection() {
+        stage.openMedia()
+        app.orientation = "landscape"
+        stage.choose("ocean.mp4")
+        rescanOcean()
+        keyClick(Qt.Key_Left)
+        compare(current(), "forest.jpg")
+        rescanOcean()
+        compare(current(), "forest.jpg")
+        oceanReady()
+        compare(current(), "forest.jpg")
+        keyClick(Qt.Key_Return)
+        compare(stage.last("apply").path, base + "forest.jpg")
+    }
+    function test_rescan_respects_a_new_filter_data() {
+        return [{tag: "orientation", change: () => { app.orientation = "portrait"; app.orientation = "landscape" }},
+                {tag: "media", change: () => { app.media = "still"; app.media = "all" }},
+                {tag: "query", change: () => { app.query = "o" }}]
+    }
+    function test_rescan_respects_a_new_filter(data) {
+        stage.openMedia()
+        app.orientation = "landscape"
+        stage.choose("ocean.mp4")
+        rescanOcean()
+        data.change()
+        verify(!stage.names().includes("ocean.mp4"))
+        compare(current(), "forest.jpg")
+        oceanReady()
+        verify(stage.names().includes("ocean.mp4"))
+        compare(current(), "forest.jpg", "the highlighted fallback stays")
+    }
+    function test_rescan_keeps_a_highlighted_fallback() {
+        stage.openMedia()
+        stage.choose("forest.jpg")
+        app.media = "video"
+        app.orientation = "landscape"
+        compare(current(), "ocean.mp4")
+        rescanOcean()
+        compare(current(), "ocean.mp4")
+        compare(app.chosenPath, base + "forest.jpg")
+        oceanReady()
+        compare(current(), "ocean.mp4")
+    }
+    function test_rescan_keeps_the_checked_video_in_view_when_sorted() {
+        stage.width = 800
+        stage.height = 450
+        stage.openMedia()
+        app.orientation = "landscape"
+        app.setPrefs({columns: 1})
+        app.sortBy("resolution")
+        stage.choose("ocean.mp4")
+        const grid = find("grid")
+        wait(50)
+        grid.show(app.currentIndex)
+        const shown = grid.shownHeight(app.currentIndex)
+        verify(shown > 0)
+        rescanOcean()
+        compare(app.currentIndex, 3)
+        verify(grid.shownHeight(3) >= shown)
+        app.sortBy("name")
+        compare(current(), "ocean.mp4")
+        verify(grid.shownHeight(app.currentIndex) >= shown)
+        app.sortBy("resolution")
+        oceanReady()
+        compare(app.currentIndex, 1)
+        verify(grid.shownHeight(1) >= shown)
+    }
     function test_metadata_of_a_hidden_choice_does_not_take_the_selection() {
         stage.openMedia()
         stage.choose("huge.mov")
