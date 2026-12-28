@@ -15,6 +15,7 @@ Item {
     required property string thumbUrl
     required property int thumbRev // counts deliveries of an unchanged thumbUrl
     required property string thumbError
+    property int caption: 26 // the height of the line below the preview
     property bool current: false
     property bool focused: false // the grid has the keyboard
     property bool favorite: false
@@ -63,7 +64,7 @@ Item {
         id: frame
         readonly property int inset: 4 // keeps the square corners inside the rounded ones
         anchors { left: parent.left; right: parent.right; top: parent.top; margins: inset }
-        height: Math.round(width * 9 / 16)
+        height: tile.height - inset - tile.caption
         color: tile.theme.surfaceRaised
 
         LabelText {
@@ -158,6 +159,7 @@ Item {
         font.pixelSize: tile.theme.tiny
     }
     LabelText {
+        objectName: "tileName"
         theme: tile.theme
         anchors {
             left: parent.left; leftMargin: tile.theme.unit + 2

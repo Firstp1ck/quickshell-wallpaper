@@ -1307,6 +1307,92 @@ TestCase {
             verify(corner.x <= card.width && corner.y <= card.height, name)
         }
     }
+    // The tile of the current wallpaper is in view with its badge and name, and every control is inside the card.
+    function verifyWholeRow() {
+        const grid = find("grid"), card = find("card")
+        const tile = grid.tileAt(app.currentIndex)
+        const top = () => tile.mapToItem(grid, 0, 0).y
+        tryVerify(() => top() >= 0 && top() + tile.height <= grid.height, 1000, "a whole row in " + grid.height)
+        const badge = findChild(tile, "mediaBadge"), name = findChild(tile, "tileName")
+        verify(badge.visible)
+        verify(badge.mapToItem(tile, 0, badge.height).y <= name.mapToItem(tile, 0, 0).y, "the badge is above the name")
+        verify(name.height >= name.implicitHeight && name.mapToItem(tile, 0, name.height).y <= tile.height)
+        for (const each of ["search", "media", "target", "fit", "favorites", "orientationList", "sort", "sortDirection",
+                            "random", "randomMedia", "shuffle", "stopAnimation", "undo", "apply"]) {
+            const item = find(each), corner = () => item.mapToItem(card, item.width, item.height)
+            tryVerify(() => item.visible && corner().x <= card.width && corner().y <= card.height, 1000, each)
+        }
+        for (const each of ["media", "fit", "sort", "orientationList", "randomMedia"])
+            verify(!find(each).contentItem.truncated, each + " is readable")
+    }
+    function test_low_screen_data() {
+        return [{tag: "first open", from: [800, 450]}, {tag: "after a resize", from: [1280, 860]},
+                {tag: "from a narrow one", from: [400, 860]}]
+    }
+    function test_low_screen(data) {
+        stage.width = data.from[0]
+        stage.height = data.from[1]
+        stage.openMedia({animations: {"DP-1": base + "rain.gif"}})
+        for (const name of ["cover art only.mp4", "ocean.mp4", "rain.gif"]) { // of the first, a middle and the last row
+            stage.width = data.from[0]
+            stage.height = data.from[1]
+            waitForRendering(app)
+            stage.choose(name)
+            find("grid").show(app.currentIndex)
+            stage.width = 800
+            stage.height = 450
+            verifyWholeRow()
+            compare(current(), name)
+        }
+        const card = find("card"), y = name => find(name).mapToItem(card, 0, 0).y
+        compare(y("shuffle"), y("favorites"), "one line of filters")
+        compare(y("columnsAbove"), y("fit"))
+        verify(find("columnsAbove").visible && !find("columns").visible)
+        verify(find("grid").tileWidth >= 180)
+        app.applyError = "The wallpaper was not changed"
+        waitForRendering(app)
+        verifyWholeRow()
+    }
+    function test_a_selection_during_a_layout_change_stays_in_view() {
+        stage.width = 800
+        stage.height = 450
+        stage.openMedia()
+        wait(50)
+        const grid = find("grid"), view = find("gridView")
+        grid.lowHeightChanged() // as a layout does, with the first wallpaper selected
+        app.choose(7)
+        grid.show(7)
+        const position = view.contentY
+        verify(position > 0)
+        wait(50)
+        compare(view.contentY, position)
+    }
+    function test_low_screen_with_long_monitor_names() {
+        stage.width = 800
+        stage.height = 450
+        const monitors = stage.fixture("state_initial").monitors
+        monitors[0].name = "eDP-1"
+        monitors[1].name = "HDMI-A-1"
+        stage.openMedia({monitors: monitors, animations: {"eDP-1": base + "rain.gif"}})
+        verifyWholeRow()
+        const card = find("card"), y = name => find(name).mapToItem(card, 0, 0).y
+        compare(y("search"), y("fit"))
+        compare(y("shuffle"), y("favorites"))
+    }
+    function test_columns_work_from_either_line() {
+        stage.openMedia()
+        verify(find("columns").visible && !find("columnsAbove").visible)
+        stage.width = 800
+        stage.height = 450
+        waitForRendering(app)
+        mouseClick(find("columnsAbove-3"))
+        compare(stage.last("set_prefs").patch, {columns: 3})
+        verify(find("columnsAbove-3").selected)
+        stage.width = 1280
+        tryVerify(() => find("columns").visible)
+        verify(find("columns-3").selected)
+        tryVerify(() => focused() === "grid", 1000, "not a hidden button")
+    }
     function test_recent_folders_on_a_portrait_screen() {
         stage.width = 400
         stage.height = 860

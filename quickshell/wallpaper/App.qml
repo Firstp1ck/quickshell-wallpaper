@@ -858,6 +858,14 @@ FocusScope {
         // Keeps presses between the controls from reaching the scrim.
         MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onWheel: wheel => { wheel.accepted = true } }
 
+        component ColumnsChoice: Choice {
+            theme: app.theme
+            enabled: visible // a hidden button would keep the keyboard
+            label: "Columns"
+            options: [3, 4, 5].map(count => ({value: count, text: String(count), hint: count + " columns"}))
+            value: app.prefs.columns
+            onChosen: value => app.setPrefs({columns: value})
+        }
         component Divider: Rectangle {
             Layout.fillWidth: true
             implicitHeight: 1
@@ -930,13 +938,21 @@ FocusScope {
                 id: targetRow
                 Layout.fillWidth: true
                 spacing: app.theme.unit
+                // What the search could have.
+                readonly property real rest: width - mediaList.width - targetGroup.width - fitList.width - 3 * spacing
+                // The columns move up here if that saves the filters a second line and leaves enough for the search.
+                readonly property real columnsWidth: 3 * app.theme.control + 3 * spacing
+                readonly property bool withColumns: app.compact && rest - columnsWidth >= 130
+                    && favoritesChoice.width + orientationList.width + sortList.width + sortDirection.width + columnsWidth
+                        + randomButton.width + randomList.width + (shuffleButton.visible ? shuffleButton.width + spacing : 0)
+                        + 5 * spacing > width
                 Entry {
                     id: search
                     objectName: "search"
                     theme: app.theme
                     // The rest of the line, or a line of its own if that is too little.
-                    readonly property real rest: targetRow.width - mediaList.width - targetGroup.width - fitList.width - 3 * targetRow.spacing
-                    width: rest >= 160 ? rest : targetRow.width
+                    readonly property real rest: targetRow.rest - (targetRow.withColumns ? targetRow.columnsWidth : 0)
+                    width: rest >= (targetRow.withColumns ? 130 : 160) ? rest : targetRow.width
                     placeholderText: "Search wallpapers…"
                     onTextChanged: app.query = text
                     onAccepted: if (listModel.count) grid.focusGrid()
@@ -946,7 +962,7 @@ FocusScope {
                     id: mediaList
                     objectName: "media"
                     theme: app.theme
-                    width: 112
+                    width: app.compact ? 108 : 112
                     label: "Media"
                     options: [{value: "all", text: "All media"}, {value: "still", text: "Stills"},
                               {value: "gif", text: "GIFs"}, {value: "video", text: "Videos"}]
@@ -996,7 +1012,7 @@ FocusScope {
                     id: fitList
                     objectName: "fit"
                     theme: app.theme
-                    width: 140
+                    width: app.compact ? 132 : 140
                     label: "Fit mode"
                     prefix: "Fit: "
                     options: [{value: "cover", text: "Cover"}, {value: "contain", text: "Contain"}, {value: "tile", text: "Tile"}]
@@ -1004,11 +1020,16 @@ FocusScope {
                     shortcut: app.handleSlash
                     onChosen: value => app.setPrefs({fit_mode: value})
                 }
+                ColumnsChoice {
+                    objectName: "columnsAbove"
+                    visible: targetRow.withColumns
+                }
             }
             Flow {
                 Layout.fillWidth: true
                 spacing: app.theme.unit
                 Choice {
+                    id: favoritesChoice
                     objectName: "favorites"
                     theme: app.theme
                     label: "Show"
@@ -1054,6 +1075,7 @@ FocusScope {
                     onChosen: value => app.sortBy(value)
                 }
                 ActionButton {
+                    id: sortDirection
                     objectName: "sortDirection"
                     theme: app.theme
                     symbol: true
@@ -1062,15 +1084,12 @@ FocusScope {
                     hint: app.prefs.sort_dir === "asc" ? "Ascending, reverse the order" : "Descending, reverse the order"
                     onClicked: app.setPrefs({sort_dir: app.prefs.sort_dir === "asc" ? "desc" : "asc"})
                 }
-                Choice {
+                ColumnsChoice {
                     objectName: "columns"
-                    theme: app.theme
-                    label: "Columns"
-                    options: [3, 4, 5].map(count => ({value: count, text: String(count), hint: count + " columns"}))
-                    value: app.prefs.columns
-                    onChosen: value => app.setPrefs({columns: value})
+                    visible: !targetRow.withColumns
                 }
                 ActionButton {
+                    id: randomButton
                     objectName: "random"
                     theme: app.theme
                     outlined: true
@@ -1092,6 +1111,7 @@ FocusScope {
                     onChosen: value => app.randomMedia = value
                 }
                 ActionButton {
+                    id: shuffleButton
                     objectName: "shuffle"
                     theme: app.theme
                     outlined: true
