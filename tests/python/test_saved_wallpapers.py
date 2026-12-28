@@ -159,6 +159,34 @@ def test_an_undo_that_turns_out_to_be_complete_is_saved(moving, session, files):
     assert saved() == {"DP-1": ("a.png", "cover", "g.gif", "cover")}
 
 
+@pytest.mark.parametrize("problem", ["animation unknown", "visibility unknown", "ended", "still unknown"])
+def test_a_complete_undo_is_only_saved_if_the_last_look_confirms_it(fake, moving, session, files, problem):
+    ok(session.apply("DP-1", files["g"], "cover"))
+    ok(session.apply("DP-1", files["b"], "cover"))
+    moving.on_change = lambda: setattr(moving, "status_error", "no answer")
+    assert not session.undo().ok
+    before = content()
+    moving.on_change, moving.status_error = lambda: None, ""
+    last_look = len(moving.deadlines) + 2
+
+    def look(number):
+        if number != last_look:
+            return
+        if problem == "animation unknown":
+            moving.status_error = "no answer"
+        elif problem == "visibility unknown":
+            moving.play("DP-1", files["g"], visible=None)
+        elif problem == "ended":
+            moving.running.clear()
+        else:
+            fake.behave(listactive={"mode": "error"})
+
+    moving.on_look = look
+    outcome = session.undo()
+    assert outcome.results[0].error == "it was restored already" and len(moving.deadlines) == last_look
+    assert content() == before
+
+
 def test_failed_and_unconfirmed_changes_keep_what_was_saved(fake, moving, session, files):
     ok(session.apply("all", files["b"], "contain"))
     before = content()

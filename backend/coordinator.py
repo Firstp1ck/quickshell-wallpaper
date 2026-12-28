@@ -259,7 +259,8 @@ def _apply_locked(
 def _save_confirmed(plan: Plan, outcome: ApplyOutcome) -> None:
     """Save both layers of each confirmed monitor. The others keep what was saved before."""
     after = outcome.seen_after
-    monitors = {result.monitor for result in outcome.results if result.ok} | plan.restored
+    monitors = {result.monitor for result in outcome.results if result.ok}
+    monitors |= {name for name in plan.restored if _is_still_restored(name, outcome)}
     if plan.releases_all:
         # The results name only monitors where something played. An animation that could not be
         # restored at login is not among them, but must not return after everything was stopped.
@@ -286,6 +287,19 @@ def _save_confirmed(plan: Plan, outcome: ApplyOutcome) -> None:
     except WallpaperError as error:
         # The wallpaper itself did change, so this is no failure of the action.
         outcome.notes.append(f"Not saved for the next login: {error}")
+
+
+def _is_still_restored(monitor: str, outcome: ApplyOutcome) -> bool:
+    """Whether the last look confirms what the plan found: the same still and a visible animation."""
+    before, after = outcome.seen_before, outcome.seen_after
+    animation, still = after.animation(monitor), after.still(monitor)
+    return (
+        animation is not None
+        and animation.visible is True
+        and animation == before.animation(monitor)
+        and still is not None
+        and still == before.still(monitor)
+    )
 
 
 def _still_to_save(monitor: str, before: Assignment | None, outcome: ApplyOutcome) -> Assignment | None:
