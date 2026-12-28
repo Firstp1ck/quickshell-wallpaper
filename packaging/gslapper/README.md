@@ -35,7 +35,7 @@ The result is `/path/to/renderer/gslapper-qsw`. To put it on your `PATH`, copy i
 install -D -m 755 /path/to/renderer/gslapper-qsw ~/.local/bin/gslapper-qsw
 ```
 
-`test.sh` also runs the new checks against an unpatched copy and expects the monitor matching and replug checks to fail there. It needs no compositor, so it doesn't cover drawing, playback or a real unplug.
+`test.sh` also runs the new checks against an unpatched copy and expects the monitor matching, replug, watch list and saved state checks to fail there. The `stock-` checks must pass on both. It needs no compositor, so it doesn't cover drawing, playback or a real unplug.
 
 ## Exact mode
 
@@ -51,9 +51,12 @@ With `--qsw-exact`:
 - The connector must equal the monitor's Wayland output name, including case. Descriptions are ignored. Empty names, `all` and anything containing `*` are rejected.
 - The player exits with status 1 if the connector isn't connected at startup.
 - It also exits with status 1 when the monitor or its wallpaper layer goes away. It never moves to a monitor that is plugged back in, even under the same name.
-- `--auto-stop`, `--restore` and `--save-state` are rejected, and the mpvpaper `stoplist` is ignored. These either replace the monitor or restart through `gslapper-holder`, which still matches substrings.
+- `--auto-stop`, `--restore` and `--save-state` are rejected. These either replace the monitor or restart through `gslapper-holder`, which still matches substrings.
+- The mpvpaper `pauselist` and `stoplist` are not read.
+- State is never saved, with or without `--no-save-state`, so gSlapper's existing state files stay as they are.
+- `-d` (`--help-output`) turns exact mode off and lists all outputs, wherever it appears among the options.
 
-The systemd `READY=1` message means that playback started. It is sent before the player looks for the monitor, so check for the mapped layer as well.
+With `--systemd`, the player sends `READY=1` once GStreamer reports that the pipeline is playing. The thread that sends it starts after the player has found the monitor, so a missing connector never reports readiness. The message can still arrive before the wallpaper layer is mapped, and it doesn't prove that a video frame is visible. Check for the mapped layer as well.
 
 Without `--qsw-exact`, monitor matching works as in upstream 1.6.0.
 

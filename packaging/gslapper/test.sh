@@ -48,15 +48,23 @@ compile_cases() {
 compile_cases "$output/source" "$work/patched-cases"
 compile_cases "$work/stock" "$work/stock-cases" -DQSW_STOCK
 
+# Each case gets its own empty home, so none can read or change the user's files.
+run_case() {
+    local home
+    home=$(mktemp -d -p "$work")
+    (cd -- "$home" && timeout 20 env -u XDG_STATE_HOME -u NOTIFY_SOCKET HOME="$home" "$1" "$2") >"$work/log" 2>&1
+}
+
 mapfile -t cases < <("$work/patched-cases")
-((${#cases[@]} == 12)) || fail "expected 12 cases, found ${#cases[@]}"
+((${#cases[@]} == 23)) || fail "expected 23 cases, found ${#cases[@]}"
 for name in "${cases[@]}"; do
-    timeout 20 "$work/patched-cases" "$name" >"$work/log" 2>&1 || { cat -- "$work/log"; fail "$name"; }
+    run_case "$work/patched-cases" "$name" || { cat -- "$work/log"; fail "$name"; }
     pass "$name"
 done
-for name in overlap longer-selector description-selector missing-name replug replug-after-close; do
+for name in overlap longer-selector description-selector missing-name replug replug-after-close \
+    watch-lists keeps-saved-state; do
     status=0
-    timeout 20 "$work/stock-cases" "$name" >"$work/log" 2>&1 || status=$?
+    run_case "$work/stock-cases" "$name" || status=$?
     # A failed check exits with 1. Any other status means the case did not run.
     if [[ $status != 1 ]] || ! grep -q '^line [0-9]*: ' "$work/log"; then
         cat -- "$work/log"
@@ -65,13 +73,19 @@ for name in overlap longer-selector description-selector missing-name replug rep
     pass "$name fails on unpatched gSlapper"
 done
 
+for name in "${cases[@]}"; do
+    [[ $name == stock-* ]] || continue
+    run_case "$work/stock-cases" "$name" || { cat -- "$work/log"; fail "$name on unpatched gSlapper"; }
+    pass "$name on unpatched gSlapper"
+done
+
 # Command line. A fake pidof records process checks, and no compositor is reachable.
 mkdir -- "$work/bin" "$work/home" "$work/runtime"
 printf '#!/bin/sh\necho called >> "%s"\nexit 1\n' "$work/pidof.log" > "$work/bin/pidof"
 chmod +x -- "$work/bin/pidof"
 player() {
     timeout 20 env -u WAYLAND_SOCKET PATH="$work/bin:$PATH" HOME="$work/home" \
-        XDG_RUNTIME_DIR="$work/runtime" WAYLAND_DISPLAY=absent \
+        XDG_STATE_HOME="$work/state" XDG_RUNTIME_DIR="$work/runtime" WAYLAND_DISPLAY=absent \
         "$output/gslapper-qsw" "$@"
 }
 
@@ -101,6 +115,9 @@ done
 # A valid selector, and a wildcard without the flag, both get as far as Wayland.
 expect_error 'Unable to connect to the compositor' --qsw-exact --no-save-state DP-1 /video.mp4
 expect_error 'Unable to connect to the compositor' --no-save-state '*' /video.mp4
+# Listing outputs wins over exact mode in both argument orders, so it needs no connector.
+expect_error 'Unable to connect to the compositor' --qsw-exact -d
+expect_error 'Unable to connect to the compositor' -d --qsw-exact
 [[ -s $work/pidof.log ]] || fail 'the fake pidof was never used, so the probe check proves nothing'
 
 readelf -d "$output/gslapper-qsw" >"$work/dynamic"
