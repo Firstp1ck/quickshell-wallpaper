@@ -63,6 +63,8 @@ class Compositor:
         self.surfaces = {}
         self.followers = []
         self.muted = False
+        self.monitors_delay = 0
+        self.monitors_asked = threading.Event()
         # While cleared, layers outlive the process that showed them.
         self.released = threading.Event()
         self.released.set()
@@ -111,6 +113,9 @@ class Compositor:
         if self.muted:
             time.sleep(3)
             return
+        if request == b"j/monitors":
+            self.monitors_asked.set()
+            time.sleep(self.monitors_delay)
         with self.lock:
             if request == b"j/monitors":
                 reply = [{"name": name, "disabled": False} for name in self.monitors]
@@ -551,7 +556,7 @@ def test_stop_does_nothing_once_its_deadline_passed(desk):
     assert is_alive(desk.launches[0]["pid"])
 
     # Clients of protocol 1 send none.
-    with desk.send(op="stop", monitors=["DP-1"]) as connection:
+    with desk.send(op="stop", protocol=1, monitors=["DP-1"]) as connection:
         assert json.loads(connection.makefile("rb").readline())["running"][0]["monitor"] == "eDP-1"
     assert desk.names() == {"eDP-1": "late.gif"}
 
@@ -620,14 +625,81 @@ def test_a_candidate_that_cannot_be_removed_stays_visible_to_clients(desk, monke
         lose_answers(monkeypatch, "start")
     batch = desk.start(DP_1="everywhere.gif", eDP_1="good.gif")
     result = batch.results["DP-1"]
-    assert result.status == "failed" and batch.results["eDP-1"].ok
+    assert result.status == "failed"
     assert os.path.basename(result.current.path) == "everywhere.gif"
+    # Its last picture covers the good one, too.
+    sibling = batch.results["eDP-1"]
+    assert sibling.status == "failed" and sibling.current.visible is True
+    assert "still shown" in sibling.error or not answered
+    assert set(motion_status().unsettled) == {"DP-1", "eDP-1"}
+    desk.compositor.plug("DP-2")
+    assert desk.start(DP_2="independent.gif").results["DP-2"].ok
+    assert not desk.stop("eDP-1").ok
     if answered:
         assert "also appeared on eDP-1" in result.error and "still shown" in result.error
     assert not desk.stop("DP-1").ok
     desk.compositor.released.set()
-    wait_for(lambda: desk.names() == {"eDP-1": "good.gif"})
-    assert desk.stop("DP-1").ok
+    wait_for(lambda: desk.names() == {"DP-2": "independent.gif"})
+    assert desk.stop("DP-1", "eDP-1").ok
+
+
+@pytest.mark.parametrize("sent", [True, False])
+@pytest.mark.parametrize("all_monitors", [True, False])
+def test_a_supervisor_that_dies_during_a_stop_confirms_nothing(
+    desk, monkeypatch, sent, all_monitors
+):
+    assert desk.start(DP_1="stubborn.gif").ok
+    desk.compositor.released.clear()
+    supervisor = desk.supervisor
+
+    def kill():
+        os.kill(supervisor, signal.SIGKILL)
+        wait_for(lambda: not desk.session.is_supervised())
+
+    exchange = motion._exchange
+
+    def kill_first(session, message, deadline):
+        if message["op"] == "stop":
+            kill()
+        return exchange(session, message, deadline)
+
+    if sent:
+        batches = []
+        names = () if all_monitors else ("DP-1",)
+        thread = threading.Thread(target=lambda: batches.append(desk.stop(*names)))
+        thread.start()
+        wait_for(lambda: motion_status().unsettled)
+        kill()
+        thread.join()
+        batch = batches[0]
+    else:
+        monkeypatch.setattr(motion, "_exchange", kill_first)
+        batch = desk.stop(*(() if all_monitors else ("DP-1",)))
+    assert desk.compositor.shown() != set()
+    assert batch.results["DP-1"].status == "unknown" and not batch.ok
+    shutil.rmtree(desk.session.directory)
+
+
+def test_a_slow_monitor_list_does_not_delay_a_launch_past_its_limit(desk):
+    assert desk.start(eDP_1="a.gif").ok
+    desk.compositor.monitors_delay = 1
+    seconds = motion.RECONCILE_SECONDS + motion_protocol.STOP_SECONDS + 0.6
+    desk.compositor.monitors_asked.clear()
+    batch = desk.start(seconds, DP_1="b.gif")
+    assert desk.compositor.monitors_asked.is_set()
+    assert "deadline" in batch.results["DP-1"].error
+    assert len(desk.launches) == 1
+
+
+def test_a_client_that_leaves_during_the_monitor_list_launches_nothing(desk):
+    assert desk.start(eDP_1="a.gif").ok
+    desk.compositor.monitors_delay = 0.5
+    desk.compositor.monitors_asked.clear()
+    with desk.send_start(DP_1="b.gif"):
+        assert desk.compositor.monitors_asked.wait(2)
+    time.sleep(0.7)
+    assert motion._status(time.monotonic() + 3, settle=True).running.keys() == {"eDP-1"}
+    assert len(desk.launches) == 1
 
 
 def lose_answers(monkeypatch, operation):
@@ -708,6 +780,28 @@ def test_an_older_supervisor_still_stops_but_starts_nothing(desk, monkeypatch):
     assert not desk.start(DP_1="b.gif").ok
     wait_for(lambda: not is_alive(old))
     monkeypatch.undo()
+
+
+def test_answers_clients_of_protocol_1(desk):
+    assert desk.start(DP_1="a.gif").ok
+
+    def ask(line):
+        with desk.session.connect(time.monotonic() + 1) as connection:
+            connection.settimeout(6)
+            connection.sendall(line)
+            return json.loads(connection.makefile("rb").readline())
+
+    status = ask(b'{"op":"status","protocol":1,"settle":true}\n')
+    path = str(desk.files / "a.gif")
+    (item,) = status["running"]
+    assert (item["monitor"], item["path"], item["visible"]) == ("DP-1", path, True)
+    assert status["error"] == "" and status["ended"] == {}
+    refused = ask(
+        b'{"op":"start","protocol":1,"request":"x","renderer":"/r","deadline":1,"targets":[]}\n'
+    )
+    assert refused["rejected"] and not refused["retiring"]
+    stopped = ask(b'{"op":"stop","protocol":1,"monitors":["DP-1"]}\n')
+    assert stopped["running"] == [] and stopped["errors"] == {}
 
 
 @pytest.mark.parametrize(

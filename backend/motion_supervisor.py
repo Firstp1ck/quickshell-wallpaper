@@ -100,6 +100,8 @@ class Renderer:
     failure: str = ""
     retiring: asyncio.Task | None = None
     log: bytearray = field(default_factory=bytearray)
+    # Monitors with its layers when Hyprland was last asked.
+    outputs: set[str] = field(default_factory=set)
 
     @property
     def ipc_path(self) -> str:
@@ -211,6 +213,9 @@ class Supervisor:
                         found.setdefault(item["pid"], set()).add((monitor, level))
         except (KeyError, TypeError, AttributeError) as error:
             raise MotionError("Hyprland returned an unreadable layer list") from error
+        for renderer in self.renderers:
+            shown = found.get(renderer.process.pid, ())
+            renderer.outputs = {monitor for monitor, _level in shown}
         for renderer in ended:
             if renderer.process.pid not in found:
                 self.forget(renderer)
@@ -459,6 +464,11 @@ class Supervisor:
                 if monitor not in await self.connected():
                     raise MotionError(f"{monitor} is not connected")
                 self.check_identity(target)
+                # Hyprland may have taken long to answer.
+                if is_gone():
+                    raise MotionError("The request was withdrawn")
+                if time.monotonic() >= limit:
+                    raise MotionError("Not attempted: the deadline was reached")
                 renderer = self.launch(target, request["request"], request["renderer"])
                 await self.verify(renderer, limit, is_gone)
                 self.running[monitor] = renderer
@@ -477,10 +487,17 @@ class Supervisor:
                 return ". ".join(filter(None, (failure, leftover)))
             # Besides the previous one, any that an earlier request could not remove.
             await self.end(
-                [r for r in self.renderers if r.monitor == monitor and r is not renderer]
+                [r for r in self.renderers if self.affects(r, {monitor}) and r is not renderer]
             )
             # What could not be removed is reported as unsettled.
             return ""
+
+    @staticmethod
+    def affects(renderer: Renderer, monitors: set[str]) -> bool:
+        """Whether it has to go before these monitors show what was asked for."""
+        if renderer.monitor in monitors:
+            return True
+        return renderer.retiring is not None and not renderer.outputs.isdisjoint(monitors)
 
     async def end(self, renderers: Collection[Renderer]) -> str:
         """Retire these, and return only once that is done or was given up."""
@@ -540,7 +557,7 @@ class Supervisor:
         deadline = float(request.get("deadline", math.inf))
         async with self.changing:
             # Includes candidates that an earlier request could not remove.
-            targets = [r for r in self.renderers if wanted is None or r.monitor in wanted]
+            targets = [r for r in self.renderers if wanted is None or self.affects(r, wanted)]
             names = {renderer.monitor for renderer in targets}
             if time.monotonic() >= deadline:
                 return await self.report(
@@ -568,7 +585,7 @@ class Supervisor:
                 reason = renderer.retiring.result()
                 # A candidate that cannot be removed is what this monitor shows.
                 shown.setdefault(renderer.monitor, renderer)
-            unsettled[renderer.monitor] = reason
+            unsettled.update(dict.fromkeys({renderer.monitor, *renderer.outputs}, reason))
         running = [
             {
                 "monitor": renderer.monitor,

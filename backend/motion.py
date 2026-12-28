@@ -20,7 +20,7 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from backend.media import (
     SQUARE_PIXELS,
@@ -123,6 +123,8 @@ class MotionStatus:
     ended: dict[str, str] = field(default_factory=dict)
     # Monitors where a renderer that should be gone may still show something, and why.
     unsettled: dict[str, str] = field(default_factory=dict)
+    # Whether a monitor that is in neither dict surely shows no animation.
+    complete: bool = field(default=True, compare=False)
 
     @property
     def known(self) -> bool:
@@ -333,14 +335,26 @@ def stop_motion(monitors: Iterable[str] | None, deadline: float) -> MotionBatch:
     try:
         session = Session.from_environment()
         reply = _exchange(session, message, deadline - RECONCILE_SECONDS + ANSWER_GRACE)
-        after = MotionStatus({}) if reply is None else _parse_status(reply)
-        errors = {} if reply is None else reply.get("errors", {})
+        if reply is not None:
+            # Every version reports in `errors` what it could not remove.
+            after = replace(_parse_status(reply), complete=True)
+            errors = reply.get("errors", {})
+        elif before.running == {} and before.complete and not before.unsettled:
+            after = before
+        else:
+            raise MotionError("The animation process ended before it confirmed the removal")
     except WallpaperError as error:
         failure = str(error)
         after = _status(deadline, settle=True)
     if names is None:
         names = list(
-            {**(before.running or {}), **(after.running or {}), **after.unsettled, **errors}
+            {
+                **(before.running or {}),
+                **before.unsettled,
+                **(after.running or {}),
+                **after.unsettled,
+                **errors,
+            }
         )
     return _batch(names, None, before, after, errors, failure)
 
@@ -363,7 +377,12 @@ def _batch(
             continue
         current = after.running.get(monitor)
         unsettled = after.unsettled.get(monitor, "")
-        unobserved = bool(unsettled) if current is None else current.visible is None
+        if current is None:
+            unobserved = bool(unsettled) or not (
+                after.complete or _shows_nothing(before, monitor)
+            )
+        else:
+            unobserved = current.visible is None
         if unobserved and (unsettled or request is None):
             reason = errors.get(monitor) or failure or unsettled or after.error
             results[monitor] = MotionResult(monitor, "unknown", previous, error=reason)
@@ -390,6 +409,15 @@ def _batch(
     return MotionBatch(results, failure)
 
 
+def _shows_nothing(status: MotionStatus, monitor: str) -> bool:
+    return (
+        status.running is not None
+        and status.complete
+        and monitor not in status.running
+        and monitor not in status.unsettled
+    )
+
+
 def _status(deadline: float, settle: bool = False) -> MotionStatus:
     """With ``settle``, wait until the supervisor has finished or undone earlier requests."""
     try:
@@ -397,8 +425,9 @@ def _status(deadline: float, settle: bool = False) -> MotionStatus:
         reply = _exchange(session, {"op": "status", "protocol": PROTOCOL, "settle": settle}, deadline)
     except WallpaperError as error:
         return MotionStatus(None, str(error))
-    # Without a supervisor there are no animations, because they cannot outlive it.
-    return MotionStatus({}) if reply is None else _parse_status(reply)
+    # Without a supervisor there are no animations, because they cannot outlive it. If it ended
+    # during a request, though, nobody saw their last pictures disappear.
+    return MotionStatus({}, complete=not settle) if reply is None else _parse_status(reply)
 
 
 def _parse_status(reply: dict) -> MotionStatus:
@@ -419,6 +448,8 @@ def _parse_status(reply: dict) -> MotionStatus:
             reply.get("error", ""),
             dict(reply.get("ended", {})),
             dict(reply.get("unsettled", {})),
+            # Protocol 1 forgets a renderer once it was reaped, before its layer is gone.
+            complete="unsettled" in reply,
         )
     except (KeyError, TypeError, ValueError):
         reason = reply.get("error") or "The animation process sent an unreadable answer"
