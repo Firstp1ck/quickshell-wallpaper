@@ -1,6 +1,6 @@
 # quickshell-wallpaper
 
-A keyboard-first wallpaper picker for Hyprland. Browse and filter thumbnails in Quickshell, apply wallpapers per monitor through hyprpaper, and use Peek to see the desktop or Undo to revert a change.
+A keyboard-first wallpaper picker for Hyprland. Browse and filter thumbnails in Quickshell, apply wallpapers per monitor through hyprpaper, and use Peek to see the desktop or Undo to revert a change. GIFs and videos work too if you build the optional [motion renderer](#gifs-and-videos).
 
 Wallpapers apply for the current session. The picker leaves `hyprpaper.conf` alone, so hyprpaper uses its own configuration at the next login.
 
@@ -16,13 +16,14 @@ Wallpapers apply for the current session. The picker leaves `hyprpaper.conf` alo
 | Shell runtime | Quickshell 0.3.x (tested on 0.3.2) |
 | Wallpaper daemon | hyprpaper 0.8.x with `ipc = true` (tested on 0.8.5) |
 | Helper runtime | Python 3.10+ with Pillow, plus Bash, GNU coreutils, `grep` and `flock` |
+| GIFs and videos | Optional `gslapper-qsw`, a patched gSlapper 1.6.0 that you build yourself, with GStreamer 1.0 and `gst-libav`. Videos also need `ffprobe`, and `ffmpeg` for previews |
 | Live theme switching | Optional PyGObject (`gi`) and an XDG Desktop Portal that provides the system color scheme |
 
 ## Quick start
 
 ### Run the AppImage
 
-On x86_64 Linux, download the `.AppImage` and its `.sha256` file from the repository's GitHub Releases page. The AppImage includes the picker and its helper. Install the runtime dependencies listed above on your Hyprland system.
+On x86_64 Linux, download the `.AppImage` and its `.sha256` file from the repository's GitHub Releases page. The AppImage includes the picker and its helper. Install the runtime dependencies listed above on your Hyprland system. The motion renderer, its codecs and FFmpeg are not in the AppImage either, so GIFs and videos need the same [setup](#gifs-and-videos).
 
 From the download directory, substitute the filename of your release for this example.
 
@@ -31,7 +32,7 @@ appimage=quickshell-wallpaper-v0.1.0-x86_64.AppImage
 sha256sum --check "$appimage.sha256" && chmod +x "$appimage" && "./$appimage"
 ```
 
-If FUSE is unavailable, launch with `"./$appimage" --appimage-extract-and-run`. The same CLI commands work with the AppImage, including `toggle` for a keybind and `stop` before replacing an older build.
+If FUSE is unavailable, launch with `"./$appimage" --appimage-extract-and-run`. The same CLI commands work with the AppImage, including `toggle` for a keybind. Before you replace an older build, run its `stop-animation` if a GIF or video is playing, then `stop`.
 
 On first run the AppImage copies its files to `${XDG_DATA_HOME:-$HOME/.local/share}/quickshell-wallpaper/appimages/` so the daemon can keep running after it exits. After stopping the daemon, you can remove these copies separately from your [preferences and thumbnail cache](TECHNICAL.md#data-and-storage).
 
@@ -73,7 +74,7 @@ See the [Lua setup reference](TECHNICAL.md#hyprland-057-lua-integration) to choo
 
 ### Try your first wallpaper change
 
-The picker looks for wallpapers in [your configured or default folders](TECHNICAL.md#default-folder-resolution-order). Press `Ctrl+L` to choose a folder if the grid is empty. Supported formats are `.png`, `.jpg`, `.jpeg`, `.webp` and `.bmp`.
+The picker looks for wallpapers in [your configured or default folders](TECHNICAL.md#default-folder-resolution-order). Press `Ctrl+L` to choose a folder if the grid is empty. Supported still formats are `.png`, `.jpg`, `.jpeg`, `.webp` and `.bmp`. The grid also lists `.gif`, `.mp4`, `.webm`, `.mkv` and `.mov`, which need the [motion renderer](#gifs-and-videos) to play.
 
 1. Open the picker. A green monitor badge marks each active wallpaper.
 2. Press `/` or `Ctrl+F` and type part of a file name to filter the grid, then press `Enter` to move focus to the grid.
@@ -84,9 +85,10 @@ The picker looks for wallpapers in [your configured or default folders](TECHNICA
 
 ### Stop and remove
 
-From the repository root, stop the background daemon and helper. The wallpaper stays in place.
+From the repository root, stop the background daemon and helper. Stills stay in place, and a GIF or video also keeps playing after `stop`. Run `stop-animation` as well if you want to end it.
 
 ```bash
+./bin/quickshell-wallpaper stop-animation
 ./bin/quickshell-wallpaper stop
 ```
 
@@ -106,16 +108,37 @@ Press `Ctrl+L` or click the folder bar to enter a new directory path. When you s
 
 Press `F` or click the star icon on a tile to mark a wallpaper as a favorite without applying it. Click **Favorites** in the filter bar to view only favorited wallpapers.
 
+### GIFs and videos
+
+GIFs and videos loop without sound on the monitors you choose. A separate player, `gslapper-qsw`, shows them above your still wallpaper. Stills work without it.
+
+1. Clone the repository if you use the AppImage, because the build files are only there. [Build `gslapper-qsw`](packaging/gslapper/README.md) and put it on your `PATH`. An unmodified `gslapper` is not accepted, because it can also draw on another monitor with a similar name. For example, `eDP-1` also matches `DP-1`.
+2. Install FFmpeg if you want videos. The picker uses `ffprobe` to check a video before it plays and `ffmpeg` to draw its preview. On Arch Linux both are in the `ffmpeg` package.
+3. Press `Ctrl+R` in the picker. Select a GIF or video, choose `Cover` or `Contain` and press `Enter`. If the file can't be played, the bar at the bottom says why.
+
+Use the **Media** list to show only stills, GIFs or videos. Each monitor can play its own file, and Undo also works between stills, GIFs and videos.
+
+Click **Stop animation** to end what plays on the target monitor and show the still behind it. An animation keeps playing when you close or stop the picker. It ends when you log out or unplug the monitor, and it doesn't start again by itself. After you plug the monitor back in, hyprpaper shows a still.
+
+`Tile` works only with stills. Rotated or mirrored videos, files with non-square pixels and videos without a picture are refused, because the player would show them wrongly. See the [full list of limits](TECHNICAL.md#gifs-and-videos).
+
 ### Random wallpapers and multi-monitor shuffle
 
 Press `R` or click **Random** to apply a random wallpaper from the currently filtered grid, avoiding the wallpaper already active on the target monitor when another choice exists. When two or more monitors are connected and **Target** is `All`, click **Shuffle All** to assign a different wallpaper to each monitor, then press `Ctrl+Z` if you want to revert all of them at once.
+
+Both pick only stills at first. Choose **GIFs**, **Videos** or **Mixed** in the list beside **Random** to change that until you close the picker.
 
 From the repository root, you can also change wallpapers when the picker is closed. Use `quickshell-wallpaper` in scripts or keybinds if you added the symlink.
 
 ```bash
 ./bin/quickshell-wallpaper random
+./bin/quickshell-wallpaper random --media gif DP-1
 ./bin/quickshell-wallpaper apply DP-1 ~/Pictures/Wallpapers/night.png contain
+./bin/quickshell-wallpaper apply DP-1 ~/Pictures/Wallpapers/rain.mp4 cover
+./bin/quickshell-wallpaper stop-animation DP-1
 ```
+
+Without `--media`, `random` picks only stills, so existing keybinds behave as before.
 
 ### Filter, sort and refresh
 

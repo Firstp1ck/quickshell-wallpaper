@@ -15,8 +15,9 @@ This reference covers day-to-day CLI automation, environment variables, preferen
 | hyprpaper | 0.8.x with `ipc = true` (verified on 0.8.5) |
 | Python runtime | Python 3.10+ with Pillow. PyGObject (`gi`) is optional for live theme switching. |
 | Shell utilities | `bash`, `flock`, `readlink`, `stat`, `timeout`, `grep` |
-| Image formats | `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp` (raster images up to 100 megapixels) |
-| Unsupported | `.svg` vectors, animated GIF/video wallpapers, `swww`/`swaybg`/`mpvpaper`, persistent wallpaper restore across reboots, `stretch` fit mode on `hyprpaper 0.8.5` |
+| Still formats | `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp` (raster images up to 100 megapixels) |
+| GIFs and videos | Optional. `.gif`, `.mp4`, `.webm`, `.mkv` and `.mov` with `gslapper-qsw`. See [GIFs and videos](#gifs-and-videos). |
+| Unsupported | `.svg` vectors, animated WebP and APNG, sound, video URLs, an unmodified `gslapper`, `swww`/`swaybg`/`mpvpaper`, persistent wallpaper restore across reboots, `stretch` fit mode on `hyprpaper 0.8.5` |
 
 ## Advanced setup
 
@@ -39,6 +40,59 @@ The snippet queries `hl.get_monitor_at_cursor()` on each keypress so the picker 
 
 Confirm the setup by checking daemon status after login or running `quickshell-wallpaper status` (prints `running` with exit code `0`, or `stopped` with exit code `1`).
 
+### GIFs and videos
+
+Everything here is optional and is found on the host through `PATH`, also when you run the AppImage.
+
+| Component | Needed for | Without it |
+| --- | --- | --- |
+| `gslapper-qsw` from [packaging/gslapper](packaging/gslapper/README.md) | Playing GIFs and videos | They are listed but can't be applied |
+| GStreamer 1.0 with its base, good, bad and `gst-libav` plugins | Decoding | The player fails to start, and the previous wallpaper stays |
+| `ffprobe` | Checking a video before it plays | GIFs play, videos can't be applied |
+| `ffmpeg` | Video previews | Videos play without a preview |
+
+`gslapper-qsw` is gSlapper 1.6.0 at commit `42cbc83f66aa49f6709e74e241606cb900ef0e9d` with one patch. Other versions are not supported. The picker accepts the program only if this prints `qsw-exact-v1`:
+
+```bash
+gslapper-qsw --qsw-capabilities
+```
+
+The patch makes the player compare the whole connector name and exit when its monitor goes away. Upstream gSlapper accepts part of a name, so a player for `eDP-1` also appears on `DP-1` when you dock.
+
+The file extension decides whether a file is listed. Whether it plays depends on the codecs that both FFmpeg and GStreamer have installed. These files are refused before the current wallpaper changes:
+
+- videos that are rotated or mirrored by their metadata, and files with non-square pixels
+- videos without a video stream or with a start that can't be decoded
+- GIFs above 100 megapixels and videos above 36 megapixels
+- paths that are not valid UTF-8, or that take more than 488 bytes as a percent-encoded `file://` URL
+
+Commas are allowed in the path of a GIF or video, unlike in the path of a still. The fit mode must be `cover` or `contain`.
+
+#### What runs, and for how long
+
+hyprpaper keeps showing the still on the `background` layer. Each animated monitor has its own player on the `bottom` layer above it. One supervisor process per Hyprland session owns these players. The picker, the CLI, a checkout and the AppImage all use the same supervisor in a session.
+
+- Closing the picker or running `quickshell-wallpaper stop` ends neither the supervisor nor the animations.
+- A new still is set first. The animation above it ends after hyprpaper reports the still.
+- A new GIF or video must be playing on the right monitor before the old one ends. If it fails, the previous wallpaper stays.
+- `stop-animation` and **Stop animation** show the current still. If another program changed it while the animation covered it, you see the changed one.
+- If a player crashes, the still appears. The picker reads the new state on the next refresh or change.
+- Unplugging a monitor ends its animation, and plugging it back in does not restart it. Logging out ends everything. Nothing is restored at the next login.
+- The players keep running behind a fullscreen window. There is no automatic pause.
+
+#### Update or go back to stills
+
+Run `quickshell-wallpaper stop-animation` before you update, or before you return to a release without GIF support, which has no command for it. If you update first and see `The running animations belong to another version of Quickshell Wallpaper`, stop all animations with the new version and try again.
+
+To go back to stills only, stop the animations and remove the player. With the install path from the build guide:
+
+```bash
+quickshell-wallpaper stop-animation
+rm ~/.local/bin/gslapper-qsw
+```
+
+No other setting has to be reverted. `hyprpaper.conf`, your login setup and an installed `gslapper` were never changed.
+
 ## Usage reference
 
 ### CLI commands (`bin/quickshell-wallpaper`)
@@ -50,10 +104,11 @@ Confirm the setup by checking daemon status after login or running `quickshell-w
 | `close` | none | Hides the picker and unloads grid textures while keeping the background daemon and session Undo stack alive. |
 | `refresh` | none | Reloads connected monitors, active wallpapers and the current folder in an open picker. No-op when closed. |
 | `start` | none | Starts the background daemon without opening the overlay and waits until both Quickshell IPC and the helper are ready. |
-| `stop` | none | Stops the daemon and helper for the current `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY`. Does not touch instances on other Wayland displays. |
+| `stop` | none | Stops the daemon and helper for the current `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY`. Does not touch instances on other Wayland displays. Animations keep playing. |
 | `status` | none | Prints `running` (exit `0`) or `stopped` (exit `1`). |
-| `random` | `[monitor]` | Applies a random decodable wallpaper from the configured folder (no GUI filters) to `monitor` or `all`. Works with the daemon stopped or running; refreshes an open picker on success. Not added to the GUI Undo stack. |
-| `apply` | `<monitor\|all> <path> [cover\|contain\|tile]` | Validates and applies `path` (relative paths resolve from the caller's working directory) to `monitor` or all connected monitors. Uses the saved fit mode when omitted. Rejects an explicit empty fit mode `""` or `stretch`. Refreshes an open picker on success. Not added to the GUI Undo stack. |
+| `random` | `[--media still\|gif\|video\|all] [monitor]` | Applies a random decodable wallpaper from the configured folder (no GUI filters) to `monitor` or `all`, with the saved fit mode. Picks only stills without `--media`, which must come before the monitor. Works with the daemon stopped or running; refreshes an open picker on success. Not added to the GUI Undo stack. |
+| `stop-animation` | `[monitor]` | Ends the GIF or video on `monitor` or `all` and shows the still behind it. Succeeds if none was playing. Works with the daemon stopped and without hyprpaper. Not added to the GUI Undo stack. |
+| `apply` | `<monitor\|all> <path> [cover\|contain\|tile]` | Validates and applies the still, GIF or video at `path` (relative paths resolve from the caller's working directory) to `monitor` or all connected monitors. Uses the saved fit mode when omitted. Rejects an explicit empty fit mode `""` or `stretch`, and `tile` for a GIF or video, also when it is the saved mode. Refreshes an open picker on success. Not added to the GUI Undo stack. |
 
 ### Keyboard shortcuts in the picker
 
@@ -83,6 +138,8 @@ Single-letter grid shortcuts require no modifier keys and never fire while a tex
 | Variable | Default | Required | Purpose |
 | --- | --- | --- | --- |
 | `XDG_RUNTIME_DIR` | Session default | Yes | User-owned private directory (`0700`, non-symlink) holding the controller and apply lock files |
+| `HYPRLAND_INSTANCE_SIGNATURE`, `WAYLAND_DISPLAY` | Session default | For GIFs and videos | Identify the session whose animations are controlled. A script or timer started outside the session has to set both |
+| `PATH` | Session default | Yes | Where the picker finds `hyprctl` and the optional `gslapper-qsw`, `ffprobe` and `ffmpeg` |
 | `QS_BIN` | `qs` | No | Quickshell executable used by the controller |
 | `QUICKSHELL_WALLPAPER_DIR` | Unset | No | Overrides the initial wallpaper folder ahead of saved preferences and default folders |
 | `QUICKSHELL_REDUCED_MOTION` | Unset | No | Set to `1` to disable fade animations in the overlay and Peek mode |
@@ -118,15 +175,17 @@ If `prefs.json` is damaged on disk, the picker falls back to defaults with a sta
 ## Data and storage
 
 - Preferences: `${XDG_CONFIG_HOME:-~/.config}/quickshell-wallpaper/prefs.json`. Back up this file if you want to keep your favorites and recent folders.
-- Thumbnail cache: `${XDG_CACHE_HOME:-~/.cache}/quickshell-wallpaper/thumbs/`. Contains generated `480x270` JPEG thumbnails capped at 256 MiB and pruned least-recently-used. Safe to delete at any time; thumbnails regenerate on the next open.
+- Thumbnail cache: `${XDG_CACHE_HOME:-~/.cache}/quickshell-wallpaper/thumbs/`. Contains generated `480x270` JPEG thumbnails, for GIFs and videos of the first frame, capped at 256 MiB and pruned least-recently-used. Safe to delete at any time; thumbnails regenerate on the next open.
 - Runtime locks: `${XDG_RUNTIME_DIR}/quickshell-wallpaper.lock` and `${XDG_RUNTIME_DIR}/quickshell-wallpaper-apply.lock`.
+- Animation state: `${XDG_RUNTIME_DIR}/qsw-motion-<id>/`, one private directory per session with the sockets of the supervisor and players. It exists only while the supervisor runs. Don't delete it by hand, because the supervisor could then no longer be reached.
 - Wallpaper directories: opened strictly read-only. The app never renames, crops, moves or deletes wallpaper files.
 - Active wallpapers and Undo history: session-only in memory while the daemon runs. Closing and reopening the picker preserves the in-memory Undo stack (up to 50 entries); stopping the daemon or logging out clears it.
 
 ## Security and privacy
 
 - Fully local operation: no network connections, telemetry or external services are used.
-- No shell command interpolation: all `hyprctl` and `python3` invocations use argument arrays, and file paths containing `,`, newlines, NUL bytes, leading/trailing whitespace or `/instances` are rejected before reaching `hyprctl`.
+- Animations: the player gets a private home directory for each launch, so it neither reads mpvpaper settings nor writes gSlapper's saved state. Only processes that the supervisor started are ever ended.
+- No shell command interpolation: all `hyprctl`, `python3`, `gslapper-qsw`, `ffprobe` and `ffmpeg` invocations use argument arrays, and paths of stills containing `,`, newlines, NUL bytes, leading/trailing whitespace or `/instances` are rejected before reaching `hyprctl`.
 - No live desktop config writes: `~/.config/hypr/`, `~/.config/waybar/`, `~/.config/quickshell/` and `~/.config/waypaper/` are never edited.
 - Runtime lock protection: both the controller and backend reject unset, relative, symlinked or group/world-writable `XDG_RUNTIME_DIR` directories and create lock files with mode `0600`.
 
@@ -138,6 +197,11 @@ If `prefs.json` is damaged on disk, the picker falls back to defaults with a sta
 | `stretch` fit mode is rejected | `hyprpaper 0.8.5` translates `hyprctl`'s `STRETCH` enum to `"fit"`, which its renderer falls back to `cover`. | Use `cover`, `contain` or `tile`. |
 | Wallpaper path rejected for comma, whitespace or `/instances` | `hyprctl hyprpaper wallpaper` splits its argument on `,`, trims whitespace and misroutes `/instances`. | Rename the file or directory without commas, leading/trailing spaces or `/instances`, or pick another file. |
 | `Cannot apply <file>: image header is unreadable` or image exceeds 100 megapixels | Raster files are checked for a 100 MP cap and fully decoded before `hyprpaper` is called so corrupt files do not produce a black screen. | Repair or replace the image, then click **Retry** in the banner. |
+| `Animated wallpapers need gslapper-qsw, which was not found` although it is installed | The picker has the `PATH` of whatever started it. A picker started at login may not have `~/.local/bin` on it. | Run `quickshell-wallpaper stop`, then `open` from a terminal where `command -v gslapper-qsw` works. For a permanent fix, add the directory to the `PATH` of your Hyprland session. |
+| `gslapper-qsw is not a compatible build` | It doesn't report `qsw-exact-v1`, for example because it is a renamed upstream `gslapper`. | [Build it again](packaging/gslapper/README.md) and check `gslapper-qsw --qsw-capabilities`. |
+| `gSlapper shows a still picture, because GStreamer has no GIF decoder` | The FFmpeg plugins of GStreamer are missing. | Install `gst-libav`. |
+| A video says `not checked` | `ffprobe` is missing, can't decode the codec or took longer than 8 seconds. This says nothing about the file. | Install FFmpeg with that codec, then press `Ctrl+R`. |
+| An animation ended by itself | The player crashed or its monitor was disconnected. | Press `Ctrl+R` to update the badges, then apply the file again. |
 | `F5` switches workspace instead of refreshing | Your Hyprland config binds unmodified `F5` globally before Wayland clients see it. | Use `Ctrl+R` or click the refresh button in the header. |
 | Undo restores a pre-session wallpaper with `Cover` instead of its original fit mode | `hyprctl hyprpaper listactive` returns only monitor-to-path pairs and does not expose fit mode or fallback rules. | Reapply the preferred fit mode manually if the pre-session wallpaper used `Contain` or `Tile`. |
 | `XDG_RUNTIME_DIR` error on start or apply | `XDG_RUNTIME_DIR` is unset, a symlink or writable by group/others. | Run inside a normal Wayland login session where `XDG_RUNTIME_DIR` is a private `0700` directory owned by your user. |
@@ -147,6 +211,14 @@ Health check from a terminal inside Hyprland:
 ```bash
 quickshell-wallpaper status
 hyprctl hyprpaper listactive
+```
+
+`listactive` reports only the stills. If you use GIFs or videos, check the player and tools, and look for the `slapper` layer on each monitor that should play:
+
+```bash
+gslapper-qsw --qsw-capabilities
+command -v ffprobe ffmpeg
+hyprctl layers
 ```
 
 ## Further reading
